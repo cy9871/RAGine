@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAGine — 知识库问答</title>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f1117; color: #e1e4e8; height: 100vh; overflow: hidden; }
+    #app { display: flex; flex-direction: column; height: 100vh; }
+
+    /* header */
+    .header {
+      padding: 14px 24px; border-bottom: 1px solid #21262d;
+      display: flex; align-items: center; justify-content: space-between;
+      background: #161b22; flex-shrink: 0;
+    }
+    .header-left { display: flex; align-items: center; gap: 12px; }
+    .header h1 { font-size: 18px; font-weight: 700; color: #58a6ff; }
+    .header .badge {
+      font-size: 11px; padding: 3px 10px; border-radius: 10px;
+      background: #1a2a1f; color: #3fb950;
+    }
+    .header .admin-link {
+      font-size: 12px; padding: 6px 14px; border-radius: 6px;
+      background: #21262d; color: #8b949e; border: 1px solid #30363d;
+      cursor: pointer; text-decoration: none; transition: all .2s;
+    }
+    .header .admin-link:hover { color: #58a6ff; border-color: #58a6ff; }
+
+    /* messages */
+    .messages { flex: 1; overflow-y: auto; padding: 24px; max-width: 860px; width: 100%; margin: 0 auto; }
+    .msg {
+      margin-bottom: 24px; max-width: 100%;
+      animation: fadeIn .3s ease;
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    .msg.user { display: flex; justify-content: flex-end; }
+    .msg.assistant { }
+    .msg .bubble {
+      padding: 14px 18px; border-radius: 14px; line-height: 1.7; font-size: 14px;
+      display: inline-block; max-width: 100%;
+    }
+    .msg.user .bubble { background: #1f6feb; color: #fff; border-bottom-right-radius: 4px; }
+    .msg.assistant .bubble { background: #161b22; border: 1px solid #30363d; border-bottom-left-radius: 4px; width: 100%; }
+    .msg.assistant .bubble p { margin-bottom: 8px; }
+    .msg.assistant .bubble p:last-child { margin-bottom: 0; }
+    .msg.assistant .bubble sup {
+      font-size: 11px; color: #58a6ff; cursor: pointer; font-weight: 700;
+      padding: 0 2px;
+    }
+    .msg .meta {
+      font-size: 11px; color: #484f58; margin-top: 6px;
+      display: flex; gap: 12px;
+    }
+    .msg.user .meta { justify-content: flex-end; }
+    .sources-box {
+      margin-top: 8px; padding: 10px 14px; background: #0d1117;
+      border: 1px solid #21262d; border-radius: 8px; font-size: 12px;
+    }
+    .sources-box .src {
+      padding: 4px 0; color: #8b949e; border-bottom: 1px solid #161b22;
+    }
+    .sources-box .src:last-child { border-bottom: none; }
+    .sources-box .src strong { color: #58a6ff; }
+    .sources-box .src .pos { color: #484f58; font-size: 11px; }
+
+    /* empty */
+    .empty-chat {
+      display: flex; flex-direction: column; align-items: center;
+      justify-content: center; height: 100%; text-align: center;
+      color: #484f58;
+    }
+    .empty-chat svg { width: 48px; height: 48px; margin-bottom: 16px; opacity: .3; }
+    .empty-chat h3 { font-size: 18px; margin-bottom: 8px; color: #8b949e; }
+    .empty-chat p { font-size: 13px; line-height: 1.6; }
+
+    /* input */
+    .input-area {
+      padding: 16px 24px; border-top: 1px solid #21262d;
+      max-width: 860px; width: 100%; margin: 0 auto;
+    }
+    .input-row { display: flex; gap: 10px; }
+    .input-row input {
+      flex: 1; padding: 12px 16px; border-radius: 10px;
+      background: #161b22; border: 1px solid #30363d; color: #e1e4e8;
+      font-size: 14px; outline: none; transition: border .2s;
+    }
+    .input-row input:focus { border-color: #58a6ff; }
+    .input-row input::placeholder { color: #484f58; }
+    .input-row button {
+      padding: 12px 24px; border-radius: 10px; background: #238636;
+      color: #fff; font-size: 14px; font-weight: 600; border: none;
+      cursor: pointer; transition: background .2s; white-space: nowrap;
+    }
+    .input-row button:hover { background: #2ea043; }
+    .input-row button:disabled { background: #21262d; color: #484f58; cursor: not-allowed; }
+
+    .spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid #30363d; border-top-color: #58a6ff; border-radius: 50%; animation: spin .6s linear infinite; vertical-align: middle; margin-right: 6px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header class="header">
+    <div class="header-left">
+      <h1>RAGine 知识库问答</h1>
+      <span class="badge" v-if="online">{{ modelName }}</span>
+    </div>
+    <a class="admin-link" href="/admin">⚙️ 管理端</a>
+  </header>
+
+  <div class="messages" ref="msgList">
+    <div class="empty-chat" v-if="!messages.length">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      <h3>向你的知识库提问</h3>
+      <p>基于已摄入的文档内容，AI 会检索相关资料并生成带引用的答案</p>
+    </div>
+    <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
+      <div>
+        <div class="bubble" v-html="renderContent(m)"></div>
+        <div class="meta" v-if="m.role === 'assistant' && m.confidence != null">
+          <span>置信度 {{ (m.confidence * 100).toFixed(0) }}%</span>
+          <span>{{ m.sources?.length || 0 }} 条引用</span>
+          <span v-if="m.totalMs">{{ (m.totalMs / 1000).toFixed(1) }}s</span>
+        </div>
+        <div class="sources-box" v-if="m.sources?.length">
+          <div class="src" v-for="(s, si) in m.sources" :key="si">
+            <strong>[{{ si + 1 }}]</strong> {{ s.excerpt }}
+            <span class="pos"> · {{ s.doc_name }}:{{ s.position }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="msg assistant" v-if="loading">
+      <div class="bubble"><span class="spinner"></span>思考中...</div>
+    </div>
+  </div>
+
+  <div class="input-area">
+    <div class="input-row">
+      <input type="text" v-model="question" placeholder="输入你的问题，按 Enter 发送..."
+             @keydown.enter="sendQuery" :disabled="loading || !online" />
+      <button @click="sendQuery" :disabled="loading || !question.trim() || !online">
+        {{ loading ? '...' : '提问' }}
+      </button>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, onMounted, nextTick } = Vue;
+
+createApp({
+  setup() {
+    const API = '';
+    const question = ref('');
+    const loading = ref(false);
+    const messages = ref([]);
+    const online = ref(false);
+    const modelName = ref('');
+    const msgList = ref(null);
+
+    function scrollBottom() {
+      nextTick(() => {
+        if (msgList.value) msgList.value.scrollTop = msgList.value.scrollHeight;
+      });
+    }
+
+    function md2html(text) {
+      return text
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.+?)\*/g, '<em>$1</em>')
+        .replace(/`([^`]+)`/g, '<code style="background:#21262d;padding:1px 5px;border-radius:3px;font-size:13px">$1</code>')
+        .replace(/\[(\d+)\]/g, '<sup>[$1]</sup>')
+        .replace(/\n/g, '<br/>');
+    }
+
+    function renderContent(m) {
+      if (m.role === 'assistant') return md2html(m.content);
+      return m.content;
+    }
+
+    async function checkHealth() {
+      try {
+        const r = await fetch(API + '/health');
+        const j = await r.json();
+        online.value = j.status === 'ok';
+        modelName.value = j.model || '';
+      } catch { online.value = false; }
+    }
+
+    async function sendQuery() {
+      const q = question.value.trim();
+      if (!q || loading.value) return;
+      messages.value.push({ role: 'user', content: q });
+      question.value = '';
+      scrollBottom();
+      loading.value = true;
+
+      try {
+        const t0 = Date.now();
+        const r = await fetch(API + '/api/query', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: q, top_k: 5 }),
+        });
+        if (!r.ok) {
+          const e = await r.json();
+          throw new Error(e.detail || e.message || r.statusText);
+        }
+        const j = await r.json();
+        messages.value.push({
+          role: 'assistant',
+          content: j.content,
+          sources: j.sources,
+          confidence: j.confidence,
+          totalMs: Date.now() - t0,
+        });
+      } catch (err) {
+        messages.value.push({
+          role: 'assistant',
+          content: `❌ ${err.message}`,
+          sources: [], confidence: 0,
+        });
+      } finally {
+        loading.value = false;
+        scrollBottom();
+      }
+    }
+
+    onMounted(async () => {
+      await checkHealth();
+      setInterval(checkHealth, 30000);
+    });
+
+    return {
+      question, loading, messages, online, modelName, msgList,
+      renderContent, sendQuery,
+    };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>

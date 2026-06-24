@@ -1,0 +1,47 @@
+version: "3.9"
+
+services:
+
+  elasticsearch:
+    image: elasticsearch:8.17.0
+    container_name: ragine-es
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.enrollment.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9200"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  ragine:
+    build: .
+    container_name: ragine
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      - RAGINE_ES_HOST=http://elasticsearch:9200
+      - RAGINE_CHROMA_PATH=/data
+      - RAGINE_ES_ENABLED=true
+    ports:
+      - "8090:8090"
+    volumes:
+      - ragine_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8090/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  es_data:
+  ragine_data:
