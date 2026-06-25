@@ -1,6 +1,6 @@
 """Shared LLM client for all RAGine components.
 
-Uses OpenClaw gateway v1 API (localhost:57036/v1) when available.
+Uses OpenClaw gateway v1 API when available (auto-detected from openclaw.json).
 Falls back to env vars for other providers.
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ def _detect_gateway() -> tuple[str, str] | None:
             try:
                 cfg = json.loads(cp.read_text())
                 token = cfg.get("gateway", {}).get("auth", {}).get("token", "")
-                port = cfg.get("gateway", {}).get("port", 57036)
+                port = cfg.get("gateway", {}).get("port", 62258)
                 if token:
                     return f"http://127.0.0.1:{port}/v1", token
             except (json.JSONDecodeError, KeyError, IOError):
@@ -50,7 +50,7 @@ def get_client() -> AsyncOpenAI:
         if gw:
             base_url, api_key = gw
         else:
-            base_url = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:57036/v1")
+            base_url = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:62258/v1")
             api_key = os.environ.get("LLM_API_KEY", "sk-local")
 
         _client = AsyncOpenAI(base_url=base_url, api_key=api_key)
