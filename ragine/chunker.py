@@ -14,31 +14,33 @@ from .llm import get_client, get_model
 from .models import Chunk
 
 # ── prompts ────────────────────────────────────────────────
-QUESTION_PROMPT = """You are annotating a document chunk for a RAG system.
-Read the chunk below and generate {topn} questions that this chunk can reliably answer.
+ANNOTATION_PROMPT = """You are annotating a document chunk for a RAG system.
+Read the chunk below and output BOTH questions and keywords.
+
+Reply in this exact format:
+QUESTIONS:
+- question 1
+- question 2
+- question 3
+
+KEYWORDS:
+- keyword 1
+- keyword 2
+- keyword 3
+- keyword 4
+- keyword 5
 
 Rules:
 - Questions must be answerable from this chunk ALONE (no outside knowledge).
 - Questions should be specific, not generic.
-- Output ONE question per line. No numbering, no extra text.
-
-Chunk:
-{content}
-
-Questions:"""
-
-KEYWORD_PROMPT = """Extract {topn} keyword tags from the chunk below.
-Tags should capture the core topics, entities, or concepts.
-
-Rules:
-- One tag per line. No numbering, no extra text.
+- Keywords should capture core topics, entities, or concepts.
 - Prefer concrete terms over vague ones.
 - Output in the chunk's original language.
 
 Chunk:
 {content}
 
-Tags:"""
+Annotation:"""
 
 
 def split_text(text: str, chunk_size: int = None, overlap: int = None) -> list[str]:
@@ -124,30 +126,53 @@ def _parse_list_output(raw: str, topn: int, *, strip_chars: str = "-•· 123456
     return lines[:topn]
 
 
-async def _generate_questions(content: str, topn: int) -> list[str]:
-    """Ask LLM what questions this chunk can answer."""
+async def _annotate_chunk(content: str) -> tuple[list[str], list[str]]:
+    """Single LLM call that outputs both questions + keywords."""
     client = get_client()
     resp = await client.chat.completions.create(
         model=get_model(),
-        messages=[{"role": "user", "content": QUESTION_PROMPT.format(content=content, topn=topn)}],
+        messages=[{"role": "user", "content": ANNOTATION_PROMPT.format(content=content)}],
         temperature=0.2,
-        max_tokens=200,
+        max_tokens=400,
     )
     raw = resp.choices[0].message.content or ""
-    return _parse_list_output(raw, topn)
 
+    questions: list[str] = []
+    keywords: list[str] = []
+    current_section = None
 
-async def _generate_keywords(content: str, topn: int) -> list[str]:
-    """Ask LLM to extract keyword tags."""
-    client = get_client()
-    resp = await client.chat.completions.create(
-        model=get_model(),
-        messages=[{"role": "user", "content": KEYWORD_PROMPT.format(content=content, topn=topn)}],
-        temperature=0.2,
-        max_tokens=150,
-    )
-    raw = resp.choices[0].message.content or ""
-    return _parse_list_output(raw, topn)
+    for line in raw.strip().split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        upper = line.upper()
+        if upper.startswith("QUESTION") and ":" in line:
+            current_section = "questions"
+            continue
+        if upper.startswith("KEYWORD") or upper.startswith("TAGS"):
+            current_section = "keywords"
+            continue
+
+        # Parse as bullet item
+        cleaned = line.lstrip("-•· *").strip()
+        if not cleaned:
+            continue
+        if len(cleaned) < 3:
+            continue
+
+        if current_section == "questions":
+            questions.append(cleaned)
+        elif current_section == "keywords":
+            keywords.append(cleaned)
+
+    # Fallback: if sections not detected, split in half
+    if not questions and not keywords:
+        cleaned = _parse_list_output(raw, 100)
+        mid = min(len(cleaned) // 2, config.AUTO_QUESTIONS)
+        questions = cleaned[:mid]
+        keywords = cleaned[mid:mid + config.AUTO_KEYWORDS]
+
+    return questions[:config.AUTO_QUESTIONS], keywords[:config.AUTO_KEYWORDS]
 
 
 async def chunk_document(
@@ -179,19 +204,12 @@ async def chunk_document(
         chunks.append(chunk)
 
     if annotate:
-        # annotate chunks in parallel
-        tasks = []
-        for c in chunks:
-            tasks.append(_generate_questions(c.content, config.AUTO_QUESTIONS))
-            tasks.append(_generate_keywords(c.content, config.AUTO_KEYWORDS))
+        # annotate each chunk with a single LLM call (questions + keywords)
+        tasks = [_annotate_chunk(c.content) for c in chunks]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         for i, c in enumerate(chunks):
-            qi = i * 2
-            ki = i * 2 + 1
-            if not isinstance(results[qi], Exception):
-                c.questions = results[qi]
-            if not isinstance(results[ki], Exception):
-                c.keywords = results[ki]
+            if not isinstance(results[i], Exception):
+                c.questions, c.keywords = results[i]
 
     return chunks
