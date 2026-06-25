@@ -16,13 +16,7 @@ class Chunk:
     doc_name: str = ""
     position: int = 0
 
-    @property
-    def searchable_text(self) -> str:
-        """Three-way concatenation for full-text matching."""
-        parts = [self.content]
-        parts.extend(self.questions)
-        parts.extend(self.keywords)
-        return " ".join(parts)
+
 
 
 @dataclass

@@ -346,36 +346,34 @@ class Engine:
     # ── persistence ───────────────────────────────────
 
     def _restore_docs(self) -> None:
-        """Recover doc registry from disk."""
-        docs_file = self._persist_dir / "docs.json"
-        if docs_file.exists():
+        """Recover doc registry from disk (state.json → docs.json fallback)."""
+        # Prefer state.json (current format), fall back to legacy docs.json
+        for filename, key in [("state.json", "docs"), ("docs.json", None)]:
+            state_file = self._persist_dir / filename
+            if not state_file.exists():
+                continue
             try:
-                data = json.loads(docs_file.read_text(encoding="utf-8"))
-                # Handle migration from old format: {name: text}
-                if data and isinstance(next(iter(data.values())), str):
+                data = json.loads(state_file.read_text(encoding="utf-8"))
+                raw_docs = data.get(key) if key else data
+                if not raw_docs:
+                    continue
+                # Handle very old format: {name: raw_text}
+                if isinstance(next(iter(raw_docs.values())), str):
                     self._docs = {
                         k: DocRecord(name=k, chars=len(v), chunks=0, timestamp="")
-                        for k, v in data.items()
+                        for k, v in raw_docs.items()
                     }
                     logger.info("Migrated doc registry from old format (%d docs)", len(self._docs))
                 else:
-                    self._docs = {
-                        k: DocRecord(**v) for k, v in data.items()
-                    }
+                    self._docs = {k: DocRecord(**v) for k, v in raw_docs.items()}
+                logger.info("Restored %d docs from %s", len(self._docs), filename)
+                return
             except Exception as e:
-                logger.warning("Failed to restore docs from disk: %s", e)
+                logger.warning("Failed to restore docs from %s: %s", filename, e)
 
     def _save_docs(self) -> None:
-        """Write doc registry to disk."""
-        self._persist_dir.mkdir(parents=True, exist_ok=True)
-        (self._persist_dir / "docs.json").write_text(
-            json.dumps(
-                {k: {"name": v.name, "chars": v.chars, "chunks": v.chunks, "timestamp": v.timestamp}
-                 for k, v in self._docs.items()},
-                ensure_ascii=False, indent=2,
-            ),
-            encoding="utf-8",
-        )
+        """Write doc registry to disk (delegates to save())."""
+        self.save(self._persist_dir)
 
     def save(self, path: str | Path) -> None:
         """Save engine state to disk.

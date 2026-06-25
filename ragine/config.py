@@ -42,3 +42,35 @@ ES_ENABLED = os.environ.get("RAGINE_ES_ENABLED", "true").lower() == "true"
 ES_HOST = os.environ.get("RAGINE_ES_HOST", "http://localhost:9200")
 ES_INDEX = os.environ.get("RAGINE_ES_INDEX", "ragine_keyword")
 ES_TIMEOUT = int(os.environ.get("RAGINE_ES_TIMEOUT", "10"))
+
+# ── LLM Gateway (auto-detected from openclaw.json) ─────────
+import json as _json
+from pathlib import Path as _Path
+
+
+def _detect_gateway() -> tuple[int, str]:
+    """Auto-detect QClaw gateway port and auth token from openclaw.json.
+
+    Returns (port, token). Falls back to (62258, "") if config file not found.
+    """
+    config_paths = [
+        _Path(os.environ.get("OPENCLAW_CONFIG_PATH", "")) if os.environ.get("OPENCLAW_CONFIG_PATH") else None,
+        _Path.home() / ".qclaw" / "openclaw.json",
+    ]
+    for cp in config_paths:
+        if cp and cp.exists():
+            try:
+                cfg = _json.loads(cp.read_text())
+                port = int(cfg.get("gateway", {}).get("port", 62258))
+                token = cfg.get("gateway", {}).get("auth", {}).get("token", "")
+                return (port, token)
+            except (_json.JSONDecodeError, KeyError, IOError, ValueError):
+                continue
+    return (62258, "")
+
+
+_gw_port, _gw_token = _detect_gateway()
+
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL") or f"http://127.0.0.1:{_gw_port}/v1"
+LLM_API_KEY = os.environ.get("LLM_API_KEY") or _gw_token or "sk-local"
+LLM_MODEL = os.environ.get("LLM_MODEL", "openclaw")

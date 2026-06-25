@@ -323,7 +323,7 @@ class Retriever:
             return  # already loaded
 
         try:
-            existing = self._col_content.get()
+            existing = self._col_content.get(include=["documents", "metadatas"])
             if not existing or not existing["ids"]:
                 return
 

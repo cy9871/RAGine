@@ -72,6 +72,58 @@ def _make_chunk_id(doc_name: str, position: int) -> str:
     return f"{doc_name}_{position}_{h}"
 
 
+def _parse_list_output(raw: str, topn: int, *, strip_chars: str = "-•· 1234567890.) ") -> list[str]:
+    """Parse LLM list output with defensive handling.
+
+    Handles: bullet lists, numbered lists, plain lines, JSON arrays.
+    Filters: empty lines, non-list natural-language responses.
+    """
+    raw = raw.strip()
+    if not raw:
+        return []
+
+    # Try JSON array first (e.g. ["q1", "q2"])
+    if raw.startswith("["):
+        import json as _json
+        try:
+            items = _json.loads(raw)
+            if isinstance(items, list):
+                return [str(it).strip() for it in items if str(it).strip()][:topn]
+        except Exception:
+            pass
+
+    # Line-based parsing with full-width/half-width character stripping
+    lines = []
+    # Full-width chars → half-width equivalents (must be same length)
+    full_width = "\u3000\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff19\uff10\uff0e\uff08\uff09"
+    half_width = " 1234567890.)("
+    trans = str.maketrans(full_width, half_width)
+    # Leading bullet chars only (lstrip, not strip — don't eat trailing numbers)
+    lead_chars = "-•· "
+
+    for line in raw.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        cleaned = line.translate(trans)
+        # Strip leading bullet markers and numbers
+        cleaned = cleaned.lstrip(lead_chars)
+        # Strip leading numbers (after bullets stripped)
+        while cleaned and cleaned[0] in "0123456789.)(":
+            cleaned = cleaned[1:]
+        cleaned = cleaned.strip()
+        if not cleaned:
+            continue
+        # Skip natural-language responses that look like full sentences
+        if cleaned.endswith("\u3002") or cleaned.endswith(".") or len(cleaned) > 80:
+            cleaned = cleaned.rstrip("\u3002.")
+        if len(cleaned) < 3:
+            continue
+        lines.append(cleaned)
+
+    return lines[:topn]
+
+
 async def _generate_questions(content: str, topn: int) -> list[str]:
     """Ask LLM what questions this chunk can answer."""
     client = get_client()
@@ -82,8 +134,7 @@ async def _generate_questions(content: str, topn: int) -> list[str]:
         max_tokens=200,
     )
     raw = resp.choices[0].message.content or ""
-    lines = [l.strip("-•· 1234567890.) ").strip() for l in raw.strip().split("\n") if l.strip()]
-    return lines[:topn]
+    return _parse_list_output(raw, topn)
 
 
 async def _generate_keywords(content: str, topn: int) -> list[str]:
@@ -96,8 +147,7 @@ async def _generate_keywords(content: str, topn: int) -> list[str]:
         max_tokens=150,
     )
     raw = resp.choices[0].message.content or ""
-    lines = [l.strip("-•· 1234567890.) ").strip() for l in raw.strip().split("\n") if l.strip()]
-    return lines[:topn]
+    return _parse_list_output(raw, topn)
 
 
 async def chunk_document(
