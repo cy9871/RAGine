@@ -25,8 +25,15 @@ pip install -e .
 Set your LLM endpoint:
 
 ```bash
-export LLM_BASE_URL="http://localhost:56685/v1"
-export LLM_MODEL="openclaw"
+# Option A: OpenAI (just set the key)
+export OPENAI_API_KEY="sk-..."
+
+# Option B: Your own gateway via local_config.json
+cp local_config.json.example local_config.json
+# edit local_config.json with your endpoint
+
+# For backward compatibility, old env vars still work:
+# export LLM_BASE_URL="..." LLM_API_KEY="..." LLM_MODEL="..."
 ```
 
 Ingest a document and ask a question:
@@ -83,13 +90,26 @@ The LLM generates a final answer with inline citation tags `[1]`, `[2]`, etc. Ev
 
 ## Configuration
 
-All via environment variables:
+RAGine resolves LLM settings through a **5-level priority chain**:
+
+| Priority | Method | Notes |
+|----------|--------|-------|
+| 1 | `RAGINE_LLM_*` env vars | Direct override, highest priority |
+| 2 | `local_config.json` | Project root, gitignored |
+| 3 | `LLM_*` env vars (legacy) | Backward compatible |
+| 4 | `OPENAI_*` standard env vars | e.g. `OPENAI_API_KEY` |
+| 5 | Defaults | `https://api.openai.com/v1` / `gpt-4o` |
 
 | Variable | Default | Description |
 |---|---|---|
-| `LLM_BASE_URL` | `http://localhost:56685/v1` | LLM API endpoint |
-| `LLM_API_KEY` | `""` | API key |
-| `LLM_MODEL` | `openclaw` | Model name |
+| `OPENAI_API_KEY` | *(none)* | API key (standard OpenAI env var) |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | API endpoint |
+| `RAGINE_LLM_BASE_URL` | *(from OPENAI_*)* | Override base URL |
+| `RAGINE_LLM_API_KEY` | *(from OPENAI_*)* | Override API key |
+| `RAGINE_LLM_MODEL` | `gpt-4o` | Override model |
+| `LLM_BASE_URL` | *(from OPENAI_*)* | Legacy — still works |
+| `LLM_API_KEY` | *(from OPENAI_*)* | Legacy — still works |
+| `LLM_MODEL` | `gpt-4o` | Legacy — still works |
 | `RAGINE_AUTO_QUESTIONS` | `3` | Questions to generate per chunk |
 | `RAGINE_AUTO_KEYWORDS` | `5` | Keywords to extract per chunk |
 | `RAGINE_VECTOR_WEIGHT` | `0.6` | Weight for vector vs keyword (0-1) |

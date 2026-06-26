@@ -25,8 +25,15 @@ pip install -e .
 配置 LLM 端点：
 
 ```bash
-export LLM_BASE_URL="http://localhost:56685/v1"
-export LLM_MODEL="openclaw"
+# 方式一：OpenAI（只设置 key）
+export OPENAI_API_KEY="sk-..."
+
+# 方式二：自己的网关，通过 local_config.json
+cp local_config.json.example local_config.json
+# 编辑 local_config.json，改成自己的地址
+
+# 为向后兼容，旧环境变量依然有效：
+# export LLM_BASE_URL="..." LLM_API_KEY="..." LLM_MODEL="..."
 ```
 
 摄入文档并提问：
@@ -79,11 +86,26 @@ LLM 生成答案时内联标注 `[1]`、`[2]` 等。关于数据、时间、因�
 
 ## 环境变量
 
+RAGine 通过**五级优先级**解析 LLM 配置：
+
+| 优先级 | 方式 | 说明 |
+|--------|------|------|
+| 1 | `RAGINE_LLM_*` 环境变量 | 直接覆盖，最高优先级 |
+| 2 | `local_config.json` | 项目根目录，不提交 git |
+| 3 | `LLM_*` 旧环境变量 | 向后兼容 |
+| 4 | `OPENAI_*` 标准环境变量 | 如 `OPENAI_API_KEY` |
+| 5 | 默认值 | `https://api.openai.com/v1` / `gpt-4o` |
+
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `LLM_BASE_URL` | `http://localhost:56685/v1` | LLM API 端点 |
-| `LLM_API_KEY` | `""` | API 密钥 |
-| `LLM_MODEL` | `openclaw` | 模型名称 |
+| `OPENAI_API_KEY` | *(无)* | API 密钥（OpenAI 标准环境变量） |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | API 端点 |
+| `RAGINE_LLM_BASE_URL` | *(继承 OPENAI_*)* | 覆盖 base URL |
+| `RAGINE_LLM_API_KEY` | *(继承 OPENAI_*)* | 覆盖 API key |
+| `RAGINE_LLM_MODEL` | `gpt-4o` | 覆盖模型名 |
+| `LLM_BASE_URL` | *(继承 OPENAI_*)* | 旧变量，仍有效 |
+| `LLM_API_KEY` | *(继承 OPENAI_*)* | 旧变量，仍有效 |
+| `LLM_MODEL` | `gpt-4o` | 旧变量，仍有效 |
 | `RAGINE_AUTO_QUESTIONS` | `3` | 每块生成问题数 |
 | `RAGINE_AUTO_KEYWORDS` | `5` | 每块提取关键词数 |
 | `RAGINE_VECTOR_WEIGHT` | `0.6` | 向量 vs 关键词权重 (0-1) |
