@@ -31,7 +31,6 @@ services:
     environment:
       - RAGINE_ES_HOST=http://elasticsearch:9200
       - RAGINE_CHROMA_PATH=/data
-      - RAGINE_ES_ENABLED=true
     ports:
       - "8090:8090"
     volumes:

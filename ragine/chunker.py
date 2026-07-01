@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+from typing import Optional
 import hashlib
 from typing import AsyncIterator
+
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from . import config
 from .llm import get_client, get_model
@@ -44,29 +47,17 @@ Annotation:"""
 
 
 def split_text(text: str, chunk_size: int = None, overlap: int = None) -> list[str]:
-    """Simple sentence-aware text splitter."""
+    """LangChain RecursiveCharacterTextSplitter — handles Chinese sentence boundaries."""
     chunk_size = chunk_size or config.CHUNK_SIZE
     overlap = overlap or config.CHUNK_OVERLAP
 
-    # split on sentence boundaries
-    sentences = re.split(r'(?<=[。！？.!?\n])\s*', text)
-    chunks: list[str] = []
-    current = ""
-    for s in sentences:
-        if len(current) + len(s) > chunk_size and current:
-            chunks.append(current.strip())
-            # keep overlap sentences
-            tail = ""
-            for prev in reversed(current.split("。")):
-                tail = prev + "。" + tail
-                if len(tail) >= overlap:
-                    break
-            current = tail + s
-        else:
-            current += s
-    if current.strip():
-        chunks.append(current.strip())
-    return chunks
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=overlap,
+        separators=["\n\n", "\n", "。", "！", "？", ".!?\n", " ", ""],
+        length_function=len,
+    )
+    return splitter.split_text(text)
 
 
 def _make_chunk_id(doc_name: str, position: int) -> str:
@@ -124,6 +115,36 @@ def _parse_list_output(raw: str, topn: int, *, strip_chars: str = "-•· 123456
         lines.append(cleaned)
 
     return lines[:topn]
+
+
+# ── annotation semaphore ────────────────────────────────────────
+_annotate_sem = asyncio.Semaphore(2)  # max 2 concurrent LLM calls
+
+
+def _retryable_annotate(content: str, max_retries: int = 2):
+    """Wrap chunk annotation with exponential backoff retries.
+    Returns a coroutine."""
+
+    async def _run() -> tuple[list[str], list[str]]:
+        last_exc = None
+        for attempt in range(1 + max_retries):
+            try:
+                async with _annotate_sem:
+                    q, kw = await _annotate_chunk(content)
+                # Accept partial results — empty lists are fine
+                return q, kw
+            except Exception as e:
+                last_exc = e
+                if attempt < max_retries:
+                    wait = 1.0 * (2 ** attempt)
+                    logger.warning("Annotate attempt %d failed (%s), retrying in %.1fs",
+                                   attempt + 1, e, wait)
+                    await asyncio.sleep(wait)
+                else:
+                    logger.warning("Annotate failed after %d attempts: %s", attempt + 1, e)
+        return [], []
+
+    return _run()
 
 
 async def _annotate_chunk(content: str) -> tuple[list[str], list[str]]:
@@ -205,11 +226,11 @@ async def chunk_document(
 
     if annotate:
         # annotate each chunk with a single LLM call (questions + keywords)
-        tasks = [_annotate_chunk(c.content) for c in chunks]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        # Annotate with retry + semaphore (max 2 concurrent)
+        tasks = [_retryable_annotate(c.content) for c in chunks]
+        results = await asyncio.gather(*tasks, return_exceptions=False)
 
         for i, c in enumerate(chunks):
-            if not isinstance(results[i], Exception):
-                c.questions, c.keywords = results[i]
+            c.questions, c.keywords = results[i]
 
     return chunks

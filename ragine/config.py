@@ -38,7 +38,6 @@ EMBEDDING_DIM = int(os.environ.get("RAGINE_EMBEDDING_DIM", "512"))  # auto-detec
 CHROMA_PATH = os.environ.get("RAGINE_CHROMA_PATH", "./ragine_data")
 
 # ── Elasticsearch ──────────────────────────────────────────
-ES_ENABLED = os.environ.get("RAGINE_ES_ENABLED", "true").lower() == "true"
 ES_HOST = os.environ.get("RAGINE_ES_HOST", "http://localhost:9200")
 ES_INDEX = os.environ.get("RAGINE_ES_INDEX", "ragine_keyword")
 ES_TIMEOUT = int(os.environ.get("RAGINE_ES_TIMEOUT", "10"))

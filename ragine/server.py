@@ -47,7 +47,7 @@ async def lifespan(app: FastAPI):
     """Startup: eagerly init engine to fail-fast if ES is unreachable."""
     try:
         engine = _engine()
-        loguru_logger.info("RAGine ready — keyword backend: {}", engine._retriever.keyword_backend)
+        loguru_logger.info("RAGine ready — Elasticsearch connected")
     except ConnectionError as e:
         loguru_logger.error("FATAL: {}", e)
         raise
@@ -466,7 +466,6 @@ async def health():
     engine = _engine()
     return {
         "status": "ok",
-        "keyword_backend": engine._retriever.keyword_backend,
         "docs": engine.doc_count,
         "chunks": engine.chunk_count,
     }

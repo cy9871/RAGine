@@ -80,12 +80,8 @@ async def main():
 
         print(f"  {annotated}/{len(to_annotate)} ({c.doc_name} batch)")
 
-    # Rebuild BM25
-    engine._retriever._bm25.index(list(engine._retriever._chunks.values()))
-    
-    # Rebuild ES if available  
-    if engine._retriever._es_available:
-        engine._retriever._es.index_chunks(list(engine._retriever._chunks.values()))
+    # Rebuild ES index
+    engine._retriever._es.index_chunks(list(engine._retriever._chunks.values()))
 
     print(f"\nDone! {annotated} chunks annotated.")
 

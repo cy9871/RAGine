@@ -49,10 +49,16 @@ class Engine:
         trace_mode: bool = False,
         metrics_log_dir: str | Path | None = None,
         trace_log_dir: str | Path | None = None,
+        persist_dir: str | None = None,
+        data_dir: str | None = None,
     ) -> None:
-        self._retriever = Retriever()
+        # Chroma/Vectors path
+        chroma_path = persist_dir or config.CHROMA_PATH
+        self._retriever = Retriever(persist_dir=chroma_path)
         self._docs: dict[str, DocRecord] = {}  # doc_name → DocRecord
-        self._persist_dir = Path(self._retriever._chroma._path) if hasattr(self._retriever._chroma, '_path') else Path(config.CHROMA_PATH)
+
+        # Doc registry / trace path (default: same as chroma for backward compat)
+        self._persist_dir = Path(data_dir or persist_dir or config.CHROMA_PATH)
 
         # evaluation
         self._collector = MetricsCollector(log_dir=metrics_log_dir) if eval_mode else None
@@ -133,37 +139,19 @@ class Engine:
         return chunks
 
     async def ingest_file(self, path: str | Path, *, annotate: bool = True) -> list[Chunk]:
-        """Ingest a file (txt, md, pdf, docx)."""
+        """Ingest a file using LangChain-powered document loaders.
+
+        Supports txt, md, pdf, docx, html, csv, json, yaml, py.
+        """
         path = Path(path)
         if not path.exists():
             raise FileNotFoundError(f"File not found: {path}")
 
-        if path.suffix in (".txt", ".md", ".py", ".json", ".yaml", ".yml", ".csv"):
-            content = path.read_text(encoding="utf-8")
-        elif path.suffix == ".pdf":
-            content = self._read_pdf(path)
-        elif path.suffix == ".docx":
-            content = self._read_docx(path)
-        else:
-            raise ValueError(f"Unsupported file type: {path.suffix}")
+        from .loader import load_document
+        docs = load_document(str(path))
+        content = "\n\n".join(d.page_content for d in docs)
 
         return await self.ingest_text(content, path.name, annotate=annotate)
-
-    def _read_pdf(self, path: Path) -> str:
-        try:
-            import pypdf
-            reader = pypdf.PdfReader(str(path))
-            return "\n".join(page.extract_text() or "" for page in reader.pages)
-        except ImportError:
-            raise ImportError("pypdf required for PDF support. Run: pip install pypdf")
-
-    def _read_docx(self, path: Path) -> str:
-        try:
-            from docx import Document
-            doc = Document(str(path))
-            return "\n".join(p.text for p in doc.paragraphs)
-        except ImportError:
-            raise ImportError("python-docx required for DOCX support. Run: pip install python-docx")
 
     # ── document management ────────────────────────────
 
@@ -391,10 +379,18 @@ class Engine:
             "docs": {k: {"name": v.name, "chars": v.chars, "chunks": v.chunks, "timestamp": v.timestamp}
                      for k, v in self._docs.items()},
             "chunk_count": len(self._retriever),
-            "keyword_backend": self._retriever.keyword_backend,
         }
         with open(path / "state.json", "w") as f:
             json.dump(state, f, ensure_ascii=False, indent=2)
+
+    def clear(self) -> None:
+        """Clear all documents, chunks, and indices. Used in tests."""
+        for doc_name in list(self._docs.keys()):
+            self.delete_document(doc_name)
+        self._retriever._es.clear()
+        self._docs.clear()
+        self._save_docs()
+        logger.info("Engine cleared")
 
     @classmethod
     def load(cls, path: str | Path) -> "Engine":

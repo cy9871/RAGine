@@ -107,10 +107,8 @@ def main():
         except Exception as e:
             print(f"✗ {e}", flush=True)
 
-    # Rebuild BM25
-    engine._retriever._bm25.index(list(engine._retriever._chunks.values()))
-    if engine._retriever._es_available:
-        engine._retriever._es.index_chunks(list(engine._retriever._chunks.values()))
+    # Rebuild ES index
+    engine._retriever._es.index_chunks(list(engine._retriever._chunks.values()))
 
     print(f"\nDone! {annotated}/{len(to_annotate)} annotated.", flush=True)
 

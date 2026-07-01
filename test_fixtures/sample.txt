@@ -1,0 +1,1 @@
+RAGine supports ingest_file with txt, pdf, and docx formats.
