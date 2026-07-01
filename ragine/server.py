@@ -436,6 +436,240 @@ async def list_trace_dates():
     return {"dates": engine.trace_store.list_dates()}
 
 
+# ── eval API ────────────────────────────────────────────
+# 最小可用版：一个文件 + 两条 API，搜索走 retriever.search(mode=...)
+
+import math
+import json
+import time as time_module
+from pathlib import Path
+from dataclasses import dataclass, asdict
+
+# ── 指标计算 ────────────────────────────────────────
+
+def _precision_at_k(retrieved: list[str], relevant: set[str], k: int) -> float:
+    if k <= 0:
+        return 0.0
+    hits = sum(1 for cid in retrieved[:k] if cid in relevant)
+    return hits / k
+
+def _recall_at_k(retrieved: list[str], relevant: set[str], k: int) -> float:
+    if not relevant:
+        return 0.0
+    hits = sum(1 for cid in retrieved[:k] if cid in relevant)
+    return hits / len(relevant)
+
+def _mrr(retrieved: list[str], relevant: set[str]) -> float:
+    for i, cid in enumerate(retrieved, 1):
+        if cid in relevant:
+            return 1.0 / i
+    return 0.0
+
+def _ndcg_at_k(retrieved: list[str], relevant: set[str], k: int) -> float:
+    top = retrieved[:k]
+    dcg = sum(1.0 / math.log2(i + 1) for i, cid in enumerate(top, 1) if cid in relevant)
+    ideal_hits = min(len(relevant), k)
+    idcg = sum(1.0 / math.log2(i + 1) for i in range(1, ideal_hits + 1))
+    return dcg / idcg if idcg > 0 else 0.0
+
+def _search_for_eval(retriever, query: str, mode_label: str) -> list[str]:
+    """走 retriever.search() 公开接口，mode_label → mode 参数"""
+    if mode_label == "vector_only":
+        mode = "vector_only"
+    elif mode_label == "keyword_only":
+        mode = "keyword_only"
+    else:
+        mode = "hybrid"
+    results = retriever.search(query, top_k=20, mode=mode)
+    return [r.chunk.id for r in results]
+
+# ── 类型 ─────────────────────────────────────────────
+
+@dataclass
+class ModeMetrics:
+    P3: float = 0.0
+    P5: float = 0.0
+    R5: float = 0.0
+    R10: float = 0.0
+    MRR: float = 0.0
+    NDCG5: float = 0.0
+    zero_hit_count: int = 0
+    avg_first_rank: float = 0.0
+
+    def to_dict(self) -> dict:
+        return {
+            "P@3": round(self.P3, 4),
+            "P@5": round(self.P5, 4),
+            "R@5": round(self.R5, 4),
+            "R@10": round(self.R10, 4),
+            "MRR": round(self.MRR, 4),
+            "nDCG@5": round(self.NDCG5, 4),
+            "zero_hit_count": self.zero_hit_count,
+            "avg_first_rank": round(self.avg_first_rank, 2),
+        }
+
+@dataclass
+class QueryResult:
+    qid: str
+    query: str
+    source_doc: str
+    P3: float
+    MRR: float
+    R5: float
+    first_rank: int
+    relevant_count: int
+
+# ── 核心函数 ─────────────────────────────────────────
+
+def run_eval(retriever, golden_path: str, modes: list[str] = None) -> dict:
+    """运⾏评测，返回 { mode_name: ModeMetrics, per_query: [...] } 和概要"""
+    if modes is None:
+        modes = ["vector_only", "keyword_only", "hybrid"]
+
+    with open(golden_path, encoding="utf-8") as f:
+        golden = json.load(f)
+
+    all_chunk_ids = set(retriever._chunk_ids)
+
+    # 筛选有相关 chunk 的 query
+    queries = []
+    for entry in golden:
+        relevant = set(entry.get("refined_chunk_ids", entry.get("relevant_chunk_ids", []))) & all_chunk_ids
+        if not relevant:
+            continue
+        queries.append({
+            "qid": entry["id"],
+            "query": entry["query"],
+            "source_doc": entry.get("source_doc", ""),
+            "relevant": relevant,
+        })
+
+    t_start = time_module.perf_counter()
+    results = {}
+    n = len(queries)
+
+    for mode_label in modes:
+        per_q = []
+        for q in queries:
+            retrieved = _search_for_eval(retriever, q["query"], mode_label)
+            rel = q["relevant"]
+
+            p3 = _precision_at_k(retrieved, rel, 3)
+            p5 = _precision_at_k(retrieved, rel, 5)
+            r5 = _recall_at_k(retrieved, rel, 5)
+            r10 = _recall_at_k(retrieved, rel, 10)
+            mrr_val = _mrr(retrieved, rel)
+            ndcg = _ndcg_at_k(retrieved, rel, 5)
+
+            first_rank = 0
+            for i, cid in enumerate(retrieved, 1):
+                if cid in rel:
+                    first_rank = i
+                    break
+
+            per_q.append({
+                "qid": q["qid"],
+                "query": q["query"][:80],
+                "source_doc": q["source_doc"],
+                "P@3": p3, "P@5": p5, "R@5": r5, "R@10": r10,
+                "MRR": mrr_val, "nDCG@5": ndcg,
+                "first_rank": first_rank,
+                "relevant_count": len(rel),
+                "zero_hit": p3 == 0,
+            })
+
+        if not per_q:
+            results[mode_label] = {"metrics": ModeMetrics().to_dict(), "queries": []}
+            continue
+
+        metrics = ModeMetrics(
+            P3=sum(q["P@3"] for q in per_q) / n,
+            P5=sum(q["P@5"] for q in per_q) / n,
+            R5=sum(q["R@5"] for q in per_q) / n,
+            R10=sum(q["R@10"] for q in per_q) / n,
+            MRR=sum(q["MRR"] for q in per_q) / n,
+            NDCG5=sum(q["nDCG@5"] for q in per_q) / n,
+            zero_hit_count=sum(1 for q in per_q if q["zero_hit"]),
+            avg_first_rank=sum(q["first_rank"] for q in per_q) / n,
+        )
+
+        results[mode_label] = {
+            "metrics": metrics.to_dict(),
+            "queries": per_q,
+        }
+
+    duration = time_module.perf_counter() - t_start
+
+    return {
+        "run_id": f"eval_{time_module.strftime('%Y%m%d_%H%M%S')}",
+        "timestamp": time_module.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "query_count": n,
+        "duration_seconds": round(duration, 1),
+        "modes": {k: v["metrics"] for k, v in results.items()},
+    }
+
+
+# ── 简单历史：单文件追加式 jsonl ─────────────────────
+
+_EVAL_HISTORY_PATH = Path("ragine_data") / "eval_history.jsonl"
+
+
+def _load_eval_history(limit: int = 50) -> list[dict]:
+    if not _EVAL_HISTORY_PATH.exists():
+        return []
+    entries = []
+    with open(_EVAL_HISTORY_PATH, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    entries.reverse()
+    return entries[:limit]
+
+
+def _save_eval_result(result: dict) -> None:
+    _EVAL_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(_EVAL_HISTORY_PATH, "a", encoding="utf-8") as f:
+        f.write(json.dumps(result, ensure_ascii=False) + "\n")
+
+
+# ── API 路由 ────────────────────────────────────────
+
+class EvalRunRequest(BaseModel):
+    modes: list[str] = []  # 空则全跑
+
+
+@app.get("/api/eval/history")
+async def eval_history(limit: int = Query(default=50, ge=1, le=200)):
+    return {"runs": _load_eval_history(limit=limit)}
+
+
+@app.post("/api/eval/run")
+async def eval_run(req: EvalRunRequest):
+    from .retriever import Retriever
+
+    retriever = Retriever()
+    golden_path = Path("ragine_data") / "golden.json"
+    if not golden_path.exists():
+        raise HTTPException(400, f"golden.json not found at {golden_path}")
+
+    modes = req.modes or ["vector_only", "keyword_only", "hybrid"]
+    for m in modes:
+        if m not in ("vector_only", "keyword_only", "hybrid"):
+            raise HTTPException(400, f"Unknown mode: {m}")
+
+    try:
+        result = run_eval(retriever, str(golden_path), modes)
+    except Exception as e:
+        raise HTTPException(500, f"Eval failed: {e}")
+
+    _save_eval_result(result)
+    return result
+
+
 # ── frontend ────────────────────────────────────────────
 
 def _serve_html(filename: str) -> HTMLResponse:

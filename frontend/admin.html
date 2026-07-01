@@ -255,8 +255,9 @@
         <div class="tab-bar">
           <button :class="['tab', tab==='overview'?'active':'']" @click="tab='overview'">📊 概览</button>
           <button :class="['tab', tab==='trace'?'active':'']" @click="tab='trace'">🔍 全链路追踪</button>
+          <button :class="['tab', tab==='eval'?'active':'']" @click="tab='eval'">📈 评测</button>
         </div>
-        <button class="btn primary" @click="tab==='overview'?fetchStats():loadTraces()">刷新</button>
+        <button class="btn primary" @click="refreshTab()">刷新</button>
       </div>
 
       <!-- Overview -->
@@ -412,6 +413,74 @@
           <p>选择一条追溯记录查看全链路详情</p>
         </div>
       </template>
+
+      <!-- Eval -->
+      <!-- Eval -->
+      <template v-if="tab==='eval'">
+        <div class="stats-header" style="border-bottom: none; padding-bottom: 0;">
+          <div class="tab-bar">
+            <button :class="['tab', evalSubTab==='run'?'active':'']" @click="evalSubTab='run'">▶ 运行</button>
+            <button :class="['tab', evalSubTab==='history'?'active':'']" @click="loadEvalHistory(); evalSubTab='history'">📋 历史</button>
+          </div>
+        </div>
+
+        <!-- Run panel -->
+        <div class="trace-toolbar" v-if="evalSubTab==='run'">
+          <label style="font-size:12px;color:#8b949e;display:flex;align-items:center;gap:6px">
+            <input type="checkbox" v-model="evalModeVector" checked /> 纯向量
+            <input type="checkbox" v-model="evalModeKeyword" checked /> 纯ES
+            <input type="checkbox" v-model="evalModeHybrid" checked /> 混合
+          </label>
+          <button class="btn primary" @click="runEval()" :disabled="evalRunning">
+            <span v-if="evalRunning" class="spinner"></span>{{ evalRunning ? '运行中...' : '▶ 运行' }}
+          </button>
+        </div>
+
+        <div class="report-area" v-if="evalSubTab==='run'">
+          <pre v-if="evalResult" style="max-height:400px;overflow:auto;font-size:11px;">{{ evalResult }}</pre>
+          <div class="report-empty" v-else-if="!evalRunning">
+            <p>勾选模式 → 点运行</p>
+            <p style="font-size:12px;color:#484f58;margin-top:4px;">走 golden.json 精标，搜索走 retriever.search(mode=...) 公开接口</p>
+          </div>
+        </div>
+
+        <!-- History -->
+        <div class="report-area" v-if="evalSubTab==='history'">
+          <div v-if="evalHistory.length" style="overflow-x:auto">
+            <table style="width:100%;border-collapse:collapse;font-size:11px">
+              <thead>
+                <tr style="color:#8b949e;border-bottom:1px solid #21262d">
+                  <th style="text-align:left;padding:6px 8px">运行</th>
+                  <th style="text-align:right;padding:6px 8px">时间</th>
+                  <th style="text-align:right;padding:6px 8px">Query数</th>
+                  <th style="text-align:right;padding:6px 8px">P@3</th>
+                  <th style="text-align:right;padding:6px 8px">MRR</th>
+                  <th style="text-align:right;padding:6px 8px">R@5</th>
+                  <th style="text-align:right;padding:6px 8px">R@10</th>
+                  <th style="padding:6px 8px">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(r,ri) in evalHistory" :key="ri" style="border-bottom:1px solid #161b22">
+                  <td style="padding:6px 8px;color:#58a6ff;font-size:10px">{{ r.run_id?.substring(0,22)||'?' }}</td>
+                  <td style="padding:6px 8px;text-align:right;color:#484f58">{{ r.timestamp?.substring(11,19) }}</td>
+                  <td style="padding:6px 8px;text-align:right;color:#8b949e">{{ r.query_count||'?' }}</td>
+                  <td style="padding:6px 8px;text-align:right;color:#e1e4e8">{{ fmtEvalVal(r.modes?.hybrid?.['P@3']) }}</td>
+                  <td style="padding:6px 8px;text-align:right;color:#e1e4e8">{{ fmtEvalVal(r.modes?.hybrid?.['MRR']) }}</td>
+                  <td style="padding:6px 8px;text-align:right;color:#e1e4e8">{{ fmtEvalVal(r.modes?.hybrid?.['R@5']) }}</td>
+                  <td style="padding:6px 8px;text-align:right;color:#e1e4e8">{{ fmtEvalVal(r.modes?.hybrid?.['R@10']) }}</td>
+                  <td style="padding:6px 8px;text-align:center">
+                    <button class="btn" style="font-size:10px;padding:2px 8px;color:#f85149" @click="evalDetail=r">详情</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="report-empty" v-else>
+            <p>暂无评测历史</p>
+          </div>
+        </div>
+      </template>
     </div>
   </div>
 
@@ -427,6 +496,29 @@
       </div>
     </div>
   </div>
+  <!-- eval detail modal -->
+  <div class="modal-overlay" v-if="evalDetail" @click.self="evalDetail=null">
+    <div class="modal">
+      <span class="close" @click="evalDetail=null">×</span>
+      <h2>评测详情 — {{ evalDetail.run_id }}</h2>
+      <p style="font-size:12px;color:#8b949e;margin-bottom:16px;">
+        {{ evalDetail.timestamp }} · {{ evalDetail.query_count }} 个查询 · {{ evalDetail.duration_seconds }}s
+      </p>
+      <div v-for="(md, mn, mi) in evalDetail.modes" :key="mi" style="margin-bottom:16px;background:#0d1117;border:1px solid #21262d;border-radius:8px;padding:12px;">
+        <h4 style="color:#58a6ff;margin-bottom:8px;font-size:13px;">{{ mn }}</h4>
+        <table style="width:100%;font-size:11px;border-collapse:collapse">
+          <tr v-for="(v,k) in md" :key="k" style="border-bottom:1px solid #161b22">
+            <td style="padding:4px 8px;color:#8b949e">{{ k }}</td>
+            <td style="padding:4px 8px;text-align:right;color:#e1e4e8;font-variant-numeric:tabular-nums">{{ typeof v === 'number' ? Number(v).toFixed(4) : v }}</td>
+          </tr>
+        </table>
+      </div>
+      <div class="actions" style="margin-top:8px">
+        <button class="btn" @click="evalDetail=null">关闭</button>
+      </div>
+    </div>
+  </div>
+
 </div>
 
 <script>
@@ -578,8 +670,75 @@ createApp({
       return ms < 1000 ? Math.round(ms) + 'ms' : (ms/1000).toFixed(1) + 's';
     }
 
+    // ── eval state ──
+    const evalSubTab = ref('run');
+    const evalRunning = ref(false);
+    const evalResult = ref('');
+    const evalHistory = ref([]);
+    const evalDetail = ref(null);
+    const evalModeVector = ref(true);
+    const evalModeKeyword = ref(true);
+    const evalModeHybrid = ref(true);
+
+    async function runEval() {
+      evalRunning.value = true;
+      evalResult.value = '';
+      const modes = [];
+      if (evalModeVector.value) modes.push('vector_only');
+      if (evalModeKeyword.value) modes.push('keyword_only');
+      if (evalModeHybrid.value) modes.push('hybrid');
+      try {
+        const r = await fetch('/api/eval/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ modes }),
+        });
+        if (!r.ok) {
+          const err = await r.json();
+          evalResult.value = `❌ ${err.detail || err.error || '未知错误'}`;
+        } else {
+          const j = await r.json();
+          const lines = [`评估完成: ${j.run_id}`];
+          lines.push(`Query数: ${j.query_count}  耗时: ${j.duration_seconds}s`);
+          lines.push('');
+          for (const [mn, md] of Object.entries(j.modes || {})) {
+            lines.push(`── ${mn} ──`);
+            for (const [k, v] of Object.entries(md)) {
+              lines.push(`  ${k}: ${typeof v === 'number' ? v.toFixed(4) : v}`);
+            }
+            lines.push('');
+          }
+          evalResult.value = lines.join('\n');
+          await loadEvalHistory();
+        }
+      } catch (e) {
+        evalResult.value = `❌ 请求失败: ${e}`;
+      }
+      evalRunning.value = false;
+    }
+
+    async function loadEvalHistory() {
+      try {
+        const r = await fetch('/api/eval/history?limit=50');
+        const j = await r.json();
+        evalHistory.value = j.runs || [];
+      } catch { evalHistory.value = []; }
+    }
+
+    function fmtEvalVal(v) {
+      if (v == null) return '-';
+      return Number(v).toFixed(4);
+    }
+
+    function refreshTab() {
+      if (tab.value === 'overview') fetchStats();
+      else if (tab.value === 'trace') loadTraces();
+      else if (tab.value === 'eval') { loadEvalHistory(); }
+    }
+
     onMounted(async () => {
       await loadDocs();
+      await loadEvalHistory();
     });
 
     onUnmounted(() => {
@@ -589,12 +748,16 @@ createApp({
     return {
       docs, dragOver, uploading, uploadMsg, uploadError, uploadElapsed, statsText,
       metricsQueries, avgTime, totalChunks, deleteTarget,
-      handleUpload, handleDrop, confirmDelete, doDelete, fetchStats,
+      handleUpload, handleDrop, confirmDelete, doDelete, fetchStats, refreshTab,
       tab, traces, selectedTraceIdx, traceDetail, loadTraces, selectTrace, fmtMs,
       vw, wc, wq, wk,
+      // eval
+      evalSubTab, evalRunning, evalResult, evalHistory,
+      evalModeVector, evalModeKeyword, evalModeHybrid,
+      runEval, loadEvalHistory, fmtEvalVal, evalDetail,
     };
   }
 }).mount('#app');
 </script>
-</body>
+  </body>
 </html>

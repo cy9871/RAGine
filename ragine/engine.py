@@ -425,3 +425,4 @@ def get_engine(eval_mode: bool = False, trace_mode: bool = False) -> Engine:
     elif eval_mode and _engine._collector is None:
         _engine.enable_eval()
     return _engine
+

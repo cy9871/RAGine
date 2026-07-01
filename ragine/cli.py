@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -50,6 +51,24 @@ def ask(
         typer.echo(f"\nConfidence: {answer.confidence:.2f}")
 
     asyncio.run(_run())
+
+
+@app.command()
+def server(
+    host: str = typer.Option("127.0.0.1", help="Bind host"),
+    port: int = typer.Option(8090, help="Bind port"),
+    reload: bool = typer.Option(False, "--reload", help="Auto-reload on code changes"),
+):
+    """Start the FastAPI server (web UI + API)."""
+    import uvicorn
+    typer.echo(f"Starting RAGine server at http://{host}:{port}")
+    uvicorn.run(
+        "ragine.server:app",
+        host=host,
+        port=port,
+        reload=reload,
+        log_level=os.environ.get("RAGINE_LOG_LEVEL", "info").lower(),
+    )
 
 
 @app.command()

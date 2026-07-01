@@ -218,6 +218,11 @@ class Retriever:
                 self._chunks[cid] = chunk
                 self._chunk_ids.append(cid)
             logger.info("Restored %d chunks from disk", len(ids))
+
+            # Rebuild ES index — it's not persistent across restarts
+            all_chunks = list(self._chunks.values())
+            self._es.index_chunks(all_chunks)
+            logger.info("Rebuilt ES index with %d chunks", len(all_chunks))
         except Exception as e:
             logger.warning("Failed to restore chunks from disk: %s", e)
 
@@ -320,28 +325,56 @@ class Retriever:
 
     # ── public search API ──────────────────────────────
 
-    def search(self, query: str, top_k: int = 10) -> list[SearchResult]:
-        """Hybrid search: vector + keyword → weighted fusion."""
+    def search(self, query: str, top_k: int = 10, mode: str = "hybrid",
+               _kw_score_map: dict | None = None) -> list[SearchResult]:
+        """Search across vector and/or keyword signals.
+
+        mode:
+          "hybrid"     — vector + keyword weighted fusion (default)
+          "vector_only" — vector search only (content + questions + keywords)
+          "keyword_only" — ES/BM25 keyword search only
+
+        _kw_score_map: internal hook — pass pre-computed keyword scores to
+                        avoid redundant ES calls in search_traced.
+        """
         if not self._chunk_ids:
             return []
-        kw_score_map = self._keyword_search(query)
+
+        if mode == "vector_only":
+            vsim = self._vector_search(query)
+            return self._fuse(vsim, {}, top_k)
+
+        if _kw_score_map is None:
+            kw_score_map = self._keyword_search(query)
+        else:
+            kw_score_map = _kw_score_map
+
+        if mode == "keyword_only":
+            return self._fuse({}, kw_score_map, top_k)
+
+        # default: hybrid
         vsim = self._vector_search(query)
         return self._fuse(vsim, kw_score_map, top_k)
 
     def search_traced(self, query: str, top_k: int = 10) -> tuple[list[SearchResult], dict]:
-        """Same as search() but returns detailed trace data for observability."""
+        """Same as search() but returns detailed trace data for observability.
+
+        Calls self._es.search() once; reuses the raw result for both the
+        kw_score_map passed into search() and the trace detail dict, so ES
+        is never queried twice.
+        """
         from .trace import (FusionHit, KeywordDetail, KeywordHit, SemanticDetail,
                              SemanticHit)
 
         if not self._chunk_ids:
             return [], {"semantic": None, "keyword": None, "fusion": []}
 
-        kw_score_map = self._keyword_search(query)
-        vsim = self._vector_search(query)
-        results = self._fuse(vsim, kw_score_map, top_k)
+        # One ES call — shared: {chunk_id: raw_score}
+        raw_es = self._es.search(query, self._chunk_ids)
+        kw_score_map = {cid: raw_es.get(cid, 0.0) for cid in self._chunk_ids}
+        results = self.search(query, top_k, mode="hybrid", _kw_score_map=kw_score_map)
 
         # ── build keyword detail ──
-        raw_es = self._es.search(query, self._chunk_ids)
         kw_detail = KeywordDetail(backend="elasticsearch")
         kw_detail.n_es_hits = len([s for s in raw_es.values() if s > 0])
         sorted_es = sorted(raw_es.items(), key=lambda x: x[1], reverse=True)
@@ -387,7 +420,7 @@ class Retriever:
             n_results=k,
         )
 
-        # ── build fusion hits ──
+        # ── build fusion hits from search() results ──
         fusion_hits = []
         for rank, r in enumerate(results[:30]):
             fusion_hits.append(FusionHit(
