@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAGine — 管理端</title>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f1117; color: #e1e4e8; height: 100vh; overflow: hidden; }
+    #app { display: flex; flex-direction: column; height: 100vh; }
+
+    /* header */
+    .header {
+      padding: 14px 24px; border-bottom: 1px solid #21262d;
+      display: flex; align-items: center; justify-content: space-between;
+      background: #161b22; flex-shrink: 0;
+    }
+    .header-left { display: flex; align-items: center; gap: 12px; }
+    .header h1 { font-size: 18px; font-weight: 700; color: #f0883e; }
+    .header .sub { font-size: 12px; color: #8b949e; }
+    .header .nav-link {
+      font-size: 12px; padding: 6px 14px; border-radius: 6px;
+      background: #21262d; color: #8b949e; border: 1px solid #30363d;
+      cursor: pointer; text-decoration: none; transition: all .2s;
+    }
+    .header .nav-link:hover { color: #58a6ff; border-color: #58a6ff; }
+
+    /* main layout */
+    .main { flex: 1; display: flex; overflow: hidden; }
+
+    /* left panel — upload + doc list */
+    .panel {
+      width: 380px; background: #161b22; border-right: 1px solid #30363d;
+      display: flex; flex-direction: column; flex-shrink: 0;
+    }
+    .panel-section { padding: 16px; border-bottom: 1px solid #21262d; }
+    .panel-section h3 {
+      font-size: 12px; color: #8b949e; text-transform: uppercase;
+      letter-spacing: .5px; margin-bottom: 12px;
+    }
+
+    /* upload */
+    .upload-zone {
+      padding: 20px 16px; border: 2px dashed #30363d;
+      border-radius: 10px; text-align: center; cursor: pointer;
+      transition: all .2s; background: #0d1117;
+    }
+    .upload-zone:hover { border-color: #f0883e; background: #161b22; }
+    .upload-zone.dragover { border-color: #3fb950; background: #1a2a1f; }
+    .upload-zone svg { width: 28px; height: 28px; color: #8b949e; }
+    .upload-zone .label { font-size: 13px; color: #8b949e; margin-top: 8px; }
+    .upload-zone .hint { font-size: 11px; color: #484f58; margin-top: 4px; }
+    .upload-zone input { display: none; }
+    .upload-status {
+      margin-top: 8px; font-size: 12px; min-height: 18px;
+    }
+    .upload-status.ok { color: #3fb950; }
+    .upload-status.err { color: #f85149; }
+
+    /* doc list */
+    .doc-list { flex: 1; overflow-y: auto; padding: 0 16px 16px; }
+    .doc-list .count { font-size: 11px; color: #484f58; margin-bottom: 8px; }
+    .doc-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 10px; border-radius: 6px; margin-bottom: 4px;
+      background: #0d1117; border: 1px solid #21262d; font-size: 13px;
+    }
+    .doc-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .doc-item .meta { font-size: 11px; color: #484f58; margin-right: 8px; }
+    .doc-item .del {
+      cursor: pointer; color: #484f58; font-size: 14px; line-height: 1;
+      padding: 2px 6px; border-radius: 4px;
+    }
+    .doc-item .del:hover { color: #f85149; background: #2d1518; }
+    .empty-docs {
+      text-align: center; padding: 40px 20px; color: #484f58; font-size: 13px;
+    }
+
+    /* right — stats */
+    .right-panel { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    .stats-header {
+      padding: 16px 24px; border-bottom: 1px solid #21262d;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .stats-header h2 { font-size: 16px; color: #c9d1d9; }
+    .btn {
+      font-size: 12px; padding: 6px 14px; border-radius: 6px;
+      background: #21262d; color: #c9d1d9; border: 1px solid #30363d;
+      cursor: pointer; transition: all .2s;
+    }
+    .btn:hover { background: #30363d; }
+    .btn.primary { background: #238636; border-color: #238636; color: #fff; }
+    .btn.primary:hover { background: #2ea043; }
+
+    /* stat cards */
+    .stat-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+      gap: 12px; padding: 20px 24px;
+    }
+    .stat-card {
+      background: #161b22; border: 1px solid #21262d; border-radius: 10px;
+      padding: 16px;
+    }
+    .stat-card .label { font-size: 11px; color: #8b949e; margin-bottom: 6px; }
+    .stat-card .value { font-size: 24px; font-weight: 700; color: #e1e4e8; }
+    .stat-card .unit { font-size: 12px; color: #484f58; margin-left: 4px; }
+
+    /* report area */
+    .report-area { flex: 1; overflow-y: auto; padding: 0 24px 24px; }
+    .report-area pre {
+      font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12px;
+      line-height: 1.5; color: #c9d1d9; white-space: pre-wrap;
+      background: #161b22; border: 1px solid #21262d; border-radius: 8px;
+      padding: 16px;
+    }
+    .report-empty {
+      text-align: center; padding: 60px 20px; color: #484f58; font-size: 13px;
+    }
+
+    /* modal */
+    .modal-overlay {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+      display: flex; align-items: center; justify-content: center; z-index: 100;
+    }
+    .modal {
+      background: #161b22; border: 1px solid #30363d; border-radius: 12px;
+      padding: 24px; max-width: 600px; width: 90%; max-height: 80vh;
+      overflow-y: auto;
+    }
+    .modal h2 { font-size: 18px; margin-bottom: 16px; color: #f0883e; }
+    .modal p { font-size: 13px; color: #8b949e; margin-bottom: 16px; line-height: 1.6; }
+    .modal .actions { display: flex; gap: 8px; justify-content: flex-end; }
+    .modal .close {
+      float: right; cursor: pointer; color: #8b949e; font-size: 20px;
+      line-height: 1; padding: 0 4px;
+    }
+    .modal .close:hover { color: #f85149; }
+
+    /* spinner */
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinner {
+      display: inline-block; width: 14px; height: 14px;
+      border: 2px solid #30363d; border-top-color: #f0883e;
+      border-radius: 50%; animation: spin .8s linear infinite;
+      vertical-align: middle; margin-right: 6px;
+    }
+    .upload-status { font-size: 12px; min-height: 18px; display: flex; align-items: center; gap: 4px; }
+    .upload-status .elapsed { color: #484f58; font-variant-numeric: tabular-nums; }
+    .upload-status.progress { color: #8b949e; }
+    .upload-status.ok { color: #3fb950; }
+    .upload-status.err { color: #f85149; }
+    .upload-zone.disabled { opacity: .4; cursor: not-allowed; }
+
+    /* tabs */
+    .tab-bar { display: flex; gap: 4px; }
+    .tab {
+      font-size: 12px; padding: 6px 14px; border-radius: 6px;
+      background: #0d1117; color: #8b949e; border: 1px solid #21262d;
+      cursor: pointer; transition: all .2s;
+    }
+    .tab:hover { color: #c9d1d9; border-color: #30363d; }
+    .tab.active { background: #1f2a37; color: #58a6ff; border-color: #58a6ff; }
+
+    /* trace */
+    .trace-toolbar { padding: 12px 24px; border-bottom: 1px solid #21262d; display: flex; align-items: center; gap: 12px; }
+    .trace-select { flex: 1; font-size: 12px; padding: 6px 10px; border-radius: 6px; background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; max-width: 500px; }
+    .trace-count { font-size: 11px; color: #484f58; }
+    .trace-bar { display: flex; gap: 4px; padding: 16px 24px 0; }
+    .trace-seg { padding: 8px; border-radius: 6px; text-align: center; font-size: 11px; color: #fff; font-weight: 600; }
+    .seg-ret { background: #1a5fb4; } .seg-rerank { background: #7c3aed; } .seg-gen { background: #c2410c; }
+    .trace-section { padding: 12px 24px; border-bottom: 1px solid #21262d; }
+    .trace-section h4 { font-size: 12px; color: #8b949e; margin-bottom: 8px; letter-spacing: .3px; }
+    .trace-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .trace-col { overflow: hidden; }
+    .kw-col { grid-column: span 2; }
+    .trace-col-title { font-size: 10px; color: #484f58; margin-bottom: 4px; font-weight: 700; }
+    .trace-chunk { background: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 6px 8px; margin-bottom: 4px; font-size: 11px; }
+    .tc-score { color: #f0883e; font-size: 10px; font-weight: 700; margin-bottom: 2px; }
+    .tc-preview { color: #c9d1d9; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .tc-meta { color: #484f58; font-size: 10px; margin-top: 4px; }
+    .trace-empty { color: #484f58; font-size: 12px; }
+
+    /* fusion table */
+    .fusion-table { font-size: 11px; }
+    .ft-row { display: grid; grid-template-columns: 24px 64px 64px 64px 80px 1fr; gap: 6px; padding: 5px 8px; border-bottom: 1px solid #161b22; align-items: center; }
+    .ft-head { font-weight: 700; color: #8b949e; font-size: 10px; }
+    .ft-num { color: #8b949e; text-align: right; font-variant-numeric: tabular-nums; }
+    .ft-fused { color: #f0883e; font-weight: 700; }
+    .ft-doc { color: #58a6ff; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ft-preview { color: #8b949e; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ft-up { color: #3fb950; }
+    .ft-down { color: #f85149; }
+
+    .trace-answer { font-size: 12px; background: #0d1117; border: 1px solid #21262d; border-radius: 8px; padding: 12px; color: #c9d1d9; line-height: 1.6; white-space: pre-wrap; max-height: 200px; overflow-y: auto; margin-bottom: 12px; }
+    .trace-citations { display: grid; gap: 6px; }
+    .trace-cite { background: #0d1117; border-left: 3px solid #f0883e; border-radius: 4px; padding: 6px 10px; font-size: 11px; }
+    .tc-source { color: #58a6ff; font-weight: 600; margin-bottom: 2px; }
+    .tc-excerpt { color: #8b949e; font-size: 10px; }
+  
+  
+    /* eval tab */
+    .eval-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 12px; padding: 20px 24px;
+    }
+    .eval-card {
+      background: #0d1117; border: 1px solid #21262d; border-radius: 8px; padding: 14px;
+    }
+    .eval-card .label { font-size: 11px; color: #8b949e; margin-bottom: 4px; }
+    .eval-card .value { font-size: 28px; font-weight: 700; color: #58a6ff; }
+    .eval-card .unit { font-size: 12px; color: #484f58; margin-left: 4px; }
+    .eval-table {
+      width: 100%; border-collapse: collapse; font-size: 12px;
+      margin: 0 24px; max-width: calc(100% - 48px);
+    }
+    .eval-table th { text-align: left; color: #8b949e; padding: 6px 8px; border-bottom: 1px solid #21262d; }
+    .eval-table td { padding: 5px 8px; border-bottom: 1px solid #161b22; }
+    .eval-table .bad { color: #f85149; }
+    .eval-table .good { color: #3fb950; }
+    .eval-table .ok { color: #d29922; }
+    .eval-table tr:hover td { background: #161b22; }
+    .eval-run-status {
+      margin: 8px 24px; padding: 8px 12px; border-radius: 6px;
+      background: #0d1117; border: 1px solid #21262d; font-size: 12px; white-space: pre-wrap;
+      max-height: 200px; overflow-y: auto; color: #8b949e;
+    }
+    .eval-empty {
+      text-align: center; padding: 40px 20px; color: #484f58; font-size: 13px;
+    }
+    </style>
+</head>
+<body>
+<div id="app">
+  <header class="header">
+    <div class="header-left">
+      <h1>RAGine 管理端</h1>
+      <span class="sub">知识库维护 · 文档管理</span>
+    </div>
+    <a class="nav-link" href="/">💬 使用端</a>
+  </header>
+
+  <div class="main">
+    <!-- left: upload + doc list -->
+    <aside class="panel">
+      <div class="panel-section">
+        <h3>📄 上传文档</h3>
+        <div class="upload-zone"
+             :class="[{ dragover: dragOver }, uploading ? 'disabled' : '']"
+             @click="!uploading && $refs.fileInput.click()"
+             @dragover.prevent="uploading || (dragOver=true)"
+             @dragleave="dragOver=false"
+             @drop.prevent="!uploading && handleDrop($event)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <div class="label">点击上传或拖拽文件</div>
+          <div class="hint">.txt .md .py .csv .json .yaml .log</div>
+          <input ref="fileInput" type="file" accept=".txt,.md,.py,.csv,.json,.log,.yaml,.yml" @change="handleUpload" multiple />
+        </div>
+        <div :class="['upload-status', uploading ? 'progress' : (uploadError ? 'err' : 'ok')]">
+          <span v-if="uploading" class="spinner"></span>
+          <span>{{ uploadMsg || ' ' }}</span>
+          <span v-if="uploading" class="elapsed">{{ uploadElapsed }}</span>
+        </div>
+      </div>
+
+      <div class="doc-list">
+        <div class="count" v-if="docs.length">共 {{ docs.length }} 个文档 · {{ totalChunks }} 个分块</div>
+        <div v-if="docs.length">
+          <div class="doc-item" v-for="doc in docs" :key="doc.doc_id">
+            <span class="name" :title="doc.name">{{ doc.name }}</span>
+            <span class="meta">{{ doc.chunks }} 块</span>
+            <span class="del" @click="confirmDelete(doc)" title="删除">×</span>
+          </div>
+        </div>
+        <div class="empty-docs" v-else>
+          <p>还没有文档</p>
+          <p style="font-size:12px;margin-top:4px;">上传文档后即可在使用端提问</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- right: stats + trace -->
+    <div class="right-panel">
+      <div class="stats-header">
+        <div class="tab-bar">
+          <button :class="['tab', tab==='overview'?'active':'']" @click="tab='overview'">📊 概览</button>
+          <button :class="['tab', tab==='trace'?'active':'']" @click="tab='trace'">🔍 全链路追踪</button>
+          <button :class="['tab', tab==='eval'?'active':'']" @click="tab='eval'">📋 评估报告</button>
+        </div>
+        <button class="btn primary" @click="tab==='overview'?fetchStats():loadTraces()">刷新</button>
+      </div>
+
+      <!-- Overview -->
+      <template v-if="tab==='overview'">
+        <div class="stat-grid">
+          <div class="stat-card">
+            <div class="label">文档数</div>
+            <div class="value">{{ docs.length }}<span class="unit">个</span></div>
+          </div>
+          <div class="stat-card">
+            <div class="label">总分块数</div>
+            <div class="value">{{ totalChunks }}<span class="unit">块</span></div>
+          </div>
+          <div class="stat-card">
+            <div class="label">查询次数</div>
+            <div class="value">{{ metricsQueries }}<span class="unit">次</span></div>
+          </div>
+          <div class="stat-card">
+            <div class="label">平均耗时</div>
+            <div class="value">{{ avgTime }}<span class="unit">s</span></div>
+          </div>
+        </div>
+        <div class="report-area">
+          <pre v-if="statsText">{{ statsText }}</pre>
+          <div class="report-empty" v-else>
+            <p>点击「刷新报告」查看管线评估数据</p>
+          </div>
+        </div>
+      </template>
+
+      <!-- Trace -->
+      <template v-if="tab==='trace'">
+        <div class="trace-toolbar">
+          <select v-model="selectedTraceIdx" @change="selectTrace" class="trace-select">
+            <option value="-1" disabled>— 选择追溯 —</option>
+            <option v-for="(t,i) in traces" :key="i" :value="i">
+              {{ t.question.substring(0, 40) }} ({{ t.timestamp?.substring(11,19) || '?' }})
+            </option>
+          </select>
+          <span class="trace-count">{{ traces.length }} 条记录</span>
+        </div>
+        <div class="report-area" v-if="traceDetail">
+          <!-- Pipeline timing bar -->
+          <div class="trace-bar">
+            <div class="trace-seg seg-ret"   :style="{flex: traceDetail.retrieve_ms||1}">检索 {{ fmtMs(traceDetail.retrieve_ms) }}</div>
+            <div class="trace-seg seg-rerank" :style="{flex: traceDetail.rerank_ms||1}">Rerank {{ fmtMs(traceDetail.rerank_ms) }}</div>
+            <div class="trace-seg seg-gen"    :style="{flex: traceDetail.generate_ms||1}">生成 {{ fmtMs(traceDetail.generate_ms) }}</div>
+          </div>
+
+          <!-- 1) Semantic search -->
+          <div class="trace-section">
+            <h4>🔵 语义检索 (Semantic)</h4>
+            <div v-if="traceDetail.semantic" class="trace-grid">
+              <div class="trace-col">
+                <div class="trace-col-title">content (w={{ vw }})</div>
+                <div class="trace-chunk" v-for="h in traceDetail.semantic.content_hits" :key="h.chunk_id">
+                  <div class="tc-score" :style="{opacity: h.similarity.toFixed(2)}">相似度 {{ h.similarity.toFixed(3) }}</div>
+                  <div class="tc-preview">{{ h.content_preview }}</div>
+                  <div class="tc-meta">{{ h.doc_name }}</div>
+                </div>
+              </div>
+              <div class="trace-col">
+                <div class="trace-col-title">questions (w={{ wq }})</div>
+                <div class="trace-chunk" v-for="h in traceDetail.semantic.question_hits" :key="h.chunk_id">
+                  <div class="tc-score" :style="{opacity: h.similarity.toFixed(2)}">相似度 {{ h.similarity.toFixed(3) }}</div>
+                  <div class="tc-preview">{{ h.content_preview }}</div>
+                  <div class="tc-meta">{{ h.doc_name }}</div>
+                </div>
+              </div>
+              <div class="trace-col">
+                <div class="trace-col-title">keywords (w={{ wk }})</div>
+                <div class="trace-chunk" v-for="h in traceDetail.semantic.keyword_hits" :key="h.chunk_id">
+                  <div class="tc-score" :style="{opacity: h.similarity.toFixed(2)}">相似度 {{ h.similarity.toFixed(3) }}</div>
+                  <div class="tc-preview">{{ h.content_preview }}</div>
+                  <div class="tc-meta">{{ h.doc_name }}</div>
+                </div>
+              </div>
+            </div>
+            <div v-else class="trace-empty">无语义检索数据</div>
+          </div>
+
+          <!-- 2) Keyword search -->
+          <div class="trace-section">
+            <h4>🟡 精确检索 (Keyword — {{ traceDetail.keyword?.backend || '?' }})</h4>
+            <div v-if="traceDetail.keyword?.hits?.length" class="trace-grid">
+              <div class="trace-col kw-col">
+                <div class="trace-chunk" v-for="h in traceDetail.keyword.hits" :key="h.chunk_id">
+                  <div class="tc-score">
+                    <span v-if="h.es_score!=null">ES {{ h.es_score.toFixed(3) }}</span>
+                    BM25 {{ h.bm25_fused.toFixed(3) }}
+                  </div>
+                  <div class="tc-preview">{{ h.content_preview }}</div>
+                  <div class="tc-meta">{{ h.doc_name }}</div>
+                </div>
+              </div>
+            </div>
+            <div v-else class="trace-empty">无精确检索数据</div>
+          </div>
+
+          <!-- 3) Fusion -->
+          <div class="trace-section">
+            <h4>🟢 融合排序 (Fusion) — Top 10</h4>
+            <div v-if="traceDetail.fusion?.length" class="fusion-table">
+              <div class="ft-row ft-head">
+                <span>#</span><span>向量分</span><span>关键词分</span><span>融合分</span><span>文档</span><span>内容</span>
+              </div>
+              <div class="ft-row" v-for="h in traceDetail.fusion.slice(0,10)" :key="h.chunk_id">
+                <span>{{ h.rank }}</span>
+                <span class="ft-num">{{ h.vector_score.toFixed(4) }}</span>
+                <span class="ft-num">{{ h.keyword_score.toFixed(4) }}</span>
+                <span class="ft-num ft-fused">{{ h.fused_score.toFixed(4) }}</span>
+                <span class="ft-doc">{{ h.doc_name }}</span>
+                <span class="ft-preview">{{ h.content_preview.substring(0,80) }}...</span>
+              </div>
+            </div>
+            <div v-else class="trace-empty">无融合数据</div>
+          </div>
+
+          <!-- 4) Rerank -->
+          <div class="trace-section">
+            <h4>🟣 重排序 (Rerank) — Top {{ traceDetail.rerank_top5?.length || 0 }}</h4>
+            <div v-if="traceDetail.rerank_top5?.length" class="fusion-table">
+              <div class="ft-row ft-head">
+                <span>#</span><span>排序前</span><span>排序后</span><span>变化</span><span>文档</span><span>内容</span>
+              </div>
+              <div class="ft-row" v-for="h in traceDetail.rerank_top5" :key="h.chunk_id">
+                <span>{{ h.rank }}</span>
+                <span class="ft-num">{{ h.score_before.toFixed(4) }}</span>
+                <span class="ft-num ft-fused">{{ h.score_after.toFixed(4) }}</span>
+                <span :class="['ft-num', (h.score_after-h.score_before)>0?'ft-up':'ft-down']">
+                  {{ (h.score_after-h.score_before>0?'+':'')+(h.score_after-h.score_before).toFixed(4) }}
+                </span>
+                <span class="ft-doc">{{ h.doc_name }}</span>
+                <span class="ft-preview">{{ h.content_preview.substring(0,80) }}...</span>
+              </div>
+            </div>
+            <div v-else class="trace-empty">无重排序数据</div>
+          </div>
+
+          <!-- 5) Generation -->
+          <div class="trace-section">
+            <h4>🟠 生成回答 (Generation) — 引用 {{ traceDetail.generation?.total_cited || 0 }}/{{ traceDetail.generation?.total_context_chunks || 0 }} 块 · 置信度 {{ (traceDetail.generation?.confidence||0).toFixed(2) }}</h4>
+            <pre class="trace-answer">{{ traceDetail.generation?.answer }}</pre>
+            <div v-if="traceDetail.generation?.citations?.length" class="trace-citations">
+              <div class="trace-cite" v-for="c in traceDetail.generation.citations" :key="c.chunk_id">
+                <div class="tc-source">📎 {{ c.doc_name }} (chunk {{ c.position }})</div>
+                <div class="tc-excerpt">{{ c.excerpt.substring(0,150) }}...</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="report-empty" v-else>
+          <p>选择一条追溯记录查看全链路详情</p>
+        </div>
+      </template>
+    </div>
+  </div>
+
+  
+      <!-- Eval -->
+      <template v-if="tab==='eval'">
+        <div class="stats-header">
+          <h2>📋 Golden 评估报告</h2>
+          <div>
+            <span class="trace-count" style="margin-right:12px">{{ evalQueries }} 条查询 · {{ evalDocs }} 个文档</span>
+            <button class="btn primary" :disabled="evalRunning" @click="runEval">{{ evalRunning ? '⏳ 运行中...' : '▶ 运行评估' }}</button>
+          </div>
+        </div>
+        <div v-if="evalRunning" class="eval-run-status">{{ evalLog }}</div>
+        <template v-if="evalData">
+          <div class="eval-grid">
+            <div class="eval-card">
+              <div class="label">P@3</div>
+              <div class="value">{{ (evalData.summary['P@3']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">P@5</div>
+              <div class="value">{{ (evalData.summary['P@5']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">R@5</div>
+              <div class="value">{{ (evalData.summary['R@5']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">R@10</div>
+              <div class="value">{{ (evalData.summary['R@10']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">MRR</div>
+              <div class="value">{{ (evalData.summary['MRR']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">nDCG@5</div>
+              <div class="value">{{ (evalData.summary['nDCG@5']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+          </div>
+          <h3 style="margin: 16px 24px 8px; font-size: 13px; color: #8b949e;">每条查询明细</h3>
+          <table class="eval-table">
+            <thead><tr>
+              <th>#</th><th>查询</th><th>文档</th><th>P@3</th><th>P@5</th><th>R@5</th><th>R@10</th><th>MRR</th><th>nDCG@5</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="q in evalData.per_query" :key="q.qid">
+                <td>{{ q.qid }}</td>
+                <td :title="q.query">{{ q.query.substring(0,36) }}{{ q.query.length>36?'...':'' }}</td>
+                <td>{{ (q.source_doc||'').replace('.md','') }}</td>
+                <td :class="scoreClass(q['P@3'])">{{ (q['P@3']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['P@5'])">{{ (q['P@5']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['R@5'])">{{ (q['R@5']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['R@10'])">{{ (q['R@10']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['MRR'])">{{ (q['MRR']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['nDCG@5'])">{{ (q['nDCG@5']*100).toFixed(0) }}%</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+        <div class="eval-empty" v-else-if="!evalRunning">
+          <p>尚未运行评估。点击「运行评估」使用 golden.json 测试集评估检索质量。</p>
+        </div>
+      </template>
+
+  <!-- delete confirm modal -->
+  <div class="modal-overlay" v-if="deleteTarget" @click.self="deleteTarget=null">
+    <div class="modal">
+      <span class="close" @click="deleteTarget=null">×</span>
+      <h2>确认删除</h2>
+      <p>确定要删除文档 <strong>{{ deleteTarget.name }}</strong> 吗？<br/>该操作将移除文档及其所有分块，不可撤销。</p>
+      <div class="actions">
+        <button class="btn" @click="deleteTarget=null">取消</button>
+        <button class="btn" style="background:#da3633;border-color:#da3633;color:#fff;" @click="doDelete">确认删除</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed, onMounted, onUnmounted } = Vue;
+
+createApp({
+  setup() {
+    const API = '';
+    const docs = ref([]);
+    const dragOver = ref(false);
+    const uploading = ref(false);
+    const uploadMsg = ref('');
+    const uploadError = ref(false);
+    const uploadStartTime = ref(null);
+    const uploadNow = ref(null);
+    let elapsedTimer = null;
+    const statsText = ref('');
+    const metricsQueries = ref(0);
+    const avgTime = ref('-');
+    const deleteTarget = ref(null);
+    const evalData = ref(null);
+    const evalRunning = ref(false);
+    const evalLog = ref('');
+    const evalQueries = ref(0);
+    const evalDocs = ref('—');
+
+    // trace state
+    const tab = ref('overview');
+    const traces = ref([]);
+    const selectedTraceIdx = ref(-1);
+    const traceDetail = ref(null);
+    const vw = ref(0.5);
+    const wc = ref(0.33);
+    const wq = ref(0.33);
+    const wk = ref(0.33);
+
+    const totalChunks = computed(() => docs.value.reduce((s, d) => s + (d.chunks || 0), 0));
+
+    const uploadElapsed = computed(() => {
+      const start = uploadStartTime.value;
+      const now = uploadNow.value;
+      if (!start) return '';
+      const s = Math.floor(((now || Date.now()) - start) / 1000);
+      const m = Math.floor(s / 60);
+      const sec = s % 60;
+      if (m > 0) return `${m}:${String(sec).padStart(2, '0')}`;
+      return `${sec}s`;
+    });
+
+    function startElapsedTimer() {
+      uploadNow.value = Date.now();
+      elapsedTimer = setInterval(() => { uploadNow.value = Date.now(); }, 1000);
+    }
+
+    function stopElapsedTimer() {
+      if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+    }
+
+    async function loadDocs() {
+      try {
+        const r = await fetch(API + '/api/documents');
+        const j = await r.json();
+        docs.value = j.documents || [];
+      } catch {}
+    }
+
+    async function handleUpload(e) {
+      const files = e.target.files || e.dataTransfer?.files;
+      if (!files?.length || uploading.value) return;
+      for (const f of files) {
+        uploading.value = true;
+        uploadStartTime.value = Date.now();
+        uploadNow.value = Date.now();
+        startElapsedTimer();
+        uploadMsg.value = `正在处理 ${f.name}`;
+        uploadError.value = false;
+        try {
+          const form = new FormData();
+          form.append('file', f);
+          const r = await fetch(API + '/api/ingest/file', { method: 'POST', body: form });
+          if (!r.ok) throw new Error((await r.json()).detail);
+          const j = await r.json();
+          const elapsed = ((Date.now() - uploadStartTime.value) / 1000).toFixed(1);
+          uploadMsg.value = `✅ ${j.filename}（${j.chunks} 块, ${j.size_chars} 字符, ${elapsed}s）`;
+          await loadDocs();
+        } catch (err) {
+          uploadMsg.value = `❌ ${f.name}: ${err.message}`;
+          uploadError.value = true;
+        }
+        stopElapsedTimer();
+        uploading.value = false;
+        await new Promise(r => setTimeout(r, 500));
+      }
+    }
+
+    function handleDrop(e) {
+      dragOver.value = false;
+      handleUpload(e);
+    }
+
+    function confirmDelete(doc) {
+      deleteTarget.value = doc;
+    }
+
+    async function doDelete() {
+      const doc = deleteTarget.value;
+      if (!doc) return;
+      try {
+        await fetch(API + `/api/documents/${encodeURIComponent(doc.doc_id)}`, { method: 'DELETE' });
+        deleteTarget.value = null;
+        await loadDocs();
+      } catch {}
+    }
+
+    async function fetchStats() {
+      try {
+        const r = await fetch(API + '/api/stats');
+        const j = await r.json();
+        evalQueries.value = j.num_queries || 0;
+        if (j.per_document) evalDocs.value = Object.keys(j.per_document).length;
+        statsText.value = j.report || JSON.stringify(j.metrics || {}, null, 2);
+        metricsQueries.value = j.metrics?.total_queries || 0;
+        if (j.metrics?.avg_time_ms) {
+          avgTime.value = (j.metrics.avg_time_ms / 1000).toFixed(1);
+        }
+      } catch {
+        statsText.value = '获取报告失败';
+      }
+    }
+
+    // ── trace methods ──
+    async function loadTraces() {
+      try {
+        const r = await fetch(API + '/api/traces?limit=50');
+        const j = await r.json();
+        traces.value = (j.traces || []).reverse();
+        if (vw) vw.value = traces.value[0]?.vector_weight || 0.5;
+      } catch { traces.value = []; }
+    }
+
+    function selectTrace() {
+      const idx = parseInt(selectedTraceIdx.value);
+      if (idx >= 0 && idx < traces.value.length) {
+        traceDetail.value = traces.value[idx];
+        // extract weights from trace
+        if (traceDetail.value.semantic?.n_results) {
+          wc.value = 0.5; wq.value = 0.3; wk.value = 0.2;
+        }
+      } else {
+        traceDetail.value = null;
+      }
+    }
+
+    function fmtMs(ms) {
+      if (!ms) return '0ms';
+      return ms < 1000 ? Math.round(ms) + 'ms' : (ms/1000).toFixed(1) + 's';
+    }
+
+    onMounted(async () => {
+      await loadDocs();
+    });
+
+    onUnmounted(() => {
+      stopElapsedTimer();
+    });
+
+    return {
+      docs, dragOver, uploading, uploadMsg, uploadError, uploadElapsed, statsText,
+      metricsQueries, avgTime, totalChunks, deleteTarget,
+      handleUpload, handleDrop, confirmDelete, doDelete, fetchStats,
+      tab, traces, selectedTraceIdx, traceDetail, loadTraces, selectTrace, fmtMs,
+      vw, wc, wq, wk,
+    };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>

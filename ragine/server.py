@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -394,6 +395,51 @@ async def stats():
         "metrics": engine.collector.report().to_dict(),
         "report": engine.metrics_report(),
     }
+
+
+# ── eval API ─────────────────────────────────────────
+
+@app.post("/api/eval/run")
+async def run_eval():
+    """Run golden-based evaluation (synchronous subprocess)."""
+    import subprocess
+    script = Path(__file__).resolve().parent.parent / "scripts" / "run_eval.py"
+    if not script.exists():
+        raise HTTPException(404, f"eval script not found: {script}")
+    try:
+        result = subprocess.run(
+            [sys.executable, str(script)],
+            capture_output=True, text=True, timeout=300,
+            cwd=script.parent.parent,
+        )
+        report_path = script.parent.parent / "ragine_data" / "eval_report.json"
+        if report_path.exists():
+            report = json.loads(report_path.read_text())
+        else:
+            report = {"error": "eval script completed but no report generated"}
+        return {
+            "status": "ok" if result.returncode == 0 else "error",
+            "returncode": result.returncode,
+            "stdout": result.stdout[-2000:],
+            "stderr": result.stderr[-1000:],
+            "report": report,
+        }
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "Eval script timed out (300s)")
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@app.get("/api/eval/report")
+async def get_eval_report():
+    """Get the latest eval report (no re-run)."""
+    report_path = Path(__file__).resolve().parent.parent / "ragine_data" / "eval_report.json"
+    if not report_path.exists():
+        return {"status": "no_report", "message": "No eval report yet. Run evaluation first."}
+    return json.loads(report_path.read_text())
+
+
+
 
 
 # ── trace API ─────────────────────────────────────────

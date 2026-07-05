@@ -371,7 +371,7 @@ class Engine:
             search_query = await self._rewrite_query(question, history)
 
         # 1) search
-        results = await self._retriever.search(search_query, top_k=max(top_k * 4, 20), doc_name=doc_name)
+        results = self._retriever.search(search_query, top_k=max(top_k * 4, 20), doc_name=doc_name)
 
         # 2) rerank
         if len(results) > top_k:

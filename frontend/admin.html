@@ -198,7 +198,37 @@
     .tc-source { color: #58a6ff; font-weight: 600; margin-bottom: 2px; }
     .tc-excerpt { color: #8b949e; font-size: 10px; }
   
-  </style>
+  
+    /* eval tab */
+    .eval-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 12px; padding: 20px 24px;
+    }
+    .eval-card {
+      background: #0d1117; border: 1px solid #21262d; border-radius: 8px; padding: 14px;
+    }
+    .eval-card .label { font-size: 11px; color: #8b949e; margin-bottom: 4px; }
+    .eval-card .value { font-size: 28px; font-weight: 700; color: #58a6ff; }
+    .eval-card .unit { font-size: 12px; color: #484f58; margin-left: 4px; }
+    .eval-table {
+      width: 100%; border-collapse: collapse; font-size: 12px;
+      margin: 0 24px; max-width: calc(100% - 48px);
+    }
+    .eval-table th { text-align: left; color: #8b949e; padding: 6px 8px; border-bottom: 1px solid #21262d; }
+    .eval-table td { padding: 5px 8px; border-bottom: 1px solid #161b22; }
+    .eval-table .bad { color: #f85149; }
+    .eval-table .good { color: #3fb950; }
+    .eval-table .ok { color: #d29922; }
+    .eval-table tr:hover td { background: #161b22; }
+    .eval-run-status {
+      margin: 8px 24px; padding: 8px 12px; border-radius: 6px;
+      background: #0d1117; border: 1px solid #21262d; font-size: 12px; white-space: pre-wrap;
+      max-height: 200px; overflow-y: auto; color: #8b949e;
+    }
+    .eval-empty {
+      text-align: center; padding: 40px 20px; color: #484f58; font-size: 13px;
+    }
+    </style>
 </head>
 <body>
 <div id="app">
@@ -255,8 +285,9 @@
         <div class="tab-bar">
           <button :class="['tab', tab==='overview'?'active':'']" @click="tab='overview'">📊 概览</button>
           <button :class="['tab', tab==='trace'?'active':'']" @click="tab='trace'">🔍 全链路追踪</button>
+          <button :class="['tab', tab==='eval'?'active':'']" @click="tab='eval'">📋 评估报告</button>
         </div>
-        <button class="btn primary" @click="tab==='overview'?fetchStats():loadTraces()">刷新</button>
+        <button class="btn primary" @click="tab==='overview'?fetchStats():(tab==='eval'?loadEval():loadTraces())">刷新</button>
       </div>
 
       <!-- Overview -->
@@ -346,7 +377,7 @@
                 <div class="trace-chunk" v-for="h in traceDetail.keyword.hits" :key="h.chunk_id">
                   <div class="tc-score">
                     <span v-if="h.es_score!=null">ES {{ h.es_score.toFixed(3) }}</span>
-                    BM25 {{ h.bm25_fused.toFixed(3) }}
+                    <span v-if="h.bm25_fused!=null">BM25 {{ h.bm25_fused.toFixed(3) }}</span>
                   </div>
                   <div class="tc-preview">{{ h.content_preview }}</div>
                   <div class="tc-meta">{{ h.doc_name }}</div>
@@ -415,6 +446,69 @@
     </div>
   </div>
 
+  
+      <!-- Eval -->
+      <template v-if="tab==='eval'">
+        <div class="stats-header">
+          <h2>📋 Golden 评估报告</h2>
+          <div>
+            <span class="trace-count" style="margin-right:12px">{{ evalQueries }} 条查询 · {{ evalDocs }} 个文档</span>
+            <button class="btn primary" :disabled="evalRunning" @click="runEval">{{ evalRunning ? '⏳ 运行中...' : '▶ 运行评估' }}</button>
+          </div>
+        </div>
+        <div v-if="evalRunning" class="eval-run-status">{{ evalLog }}</div>
+        <div v-if="evalData">
+          <div class="eval-grid">
+            <div class="eval-card">
+              <div class="label">P@3</div>
+              <div class="value">{{ (evalData.summary['P@3']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">P@5</div>
+              <div class="value">{{ (evalData.summary['P@5']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">R@5</div>
+              <div class="value">{{ (evalData.summary['R@5']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">R@10</div>
+              <div class="value">{{ (evalData.summary['R@10']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">MRR</div>
+              <div class="value">{{ (evalData.summary['MRR']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+            <div class="eval-card">
+              <div class="label">nDCG@5</div>
+              <div class="value">{{ (evalData.summary['nDCG@5']*100).toFixed(0) }}<span class="unit">%</span></div>
+            </div>
+          </div>
+          <h3 style="margin: 16px 24px 8px; font-size: 13px; color: #8b949e;">每条查询明细</h3>
+          <table class="eval-table">
+            <thead><tr>
+              <th>#</th><th>查询</th><th>文档</th><th>P@3</th><th>P@5</th><th>R@5</th><th>R@10</th><th>MRR</th><th>nDCG@5</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="q in evalData.per_query" :key="q.qid">
+                <td>{{ q.qid }}</td>
+                <td :title="q.query">{{ q.query.substring(0,36) }}{{ q.query.length>36?'...':'' }}</td>
+                <td>{{ (q.source_doc||'').replace('.md','') }}</td>
+                <td :class="scoreClass(q['P@3'])">{{ (q['P@3']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['P@5'])">{{ (q['P@5']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['R@5'])">{{ (q['R@5']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['R@10'])">{{ (q['R@10']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['MRR'])">{{ (q['MRR']*100).toFixed(0) }}%</td>
+                <td :class="scoreClass(q['nDCG@5'])">{{ (q['nDCG@5']*100).toFixed(0) }}%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="eval-empty" v-else-if="!evalRunning">
+          <p>尚未运行评估。点击「运行评估」使用 golden.json 测试集评估检索质量。</p>
+        </div>
+      </template>
+
   <!-- delete confirm modal -->
   <div class="modal-overlay" v-if="deleteTarget" @click.self="deleteTarget=null">
     <div class="modal">
@@ -447,6 +541,11 @@ createApp({
     const metricsQueries = ref(0);
     const avgTime = ref('-');
     const deleteTarget = ref(null);
+    const evalData = ref(null);
+    const evalRunning = ref(false);
+    const evalLog = ref('');
+    const evalQueries = ref(0);
+    const evalDocs = ref('—');
 
     // trace state
     const tab = ref('overview');
@@ -457,6 +556,8 @@ createApp({
     const wc = ref(0.33);
     const wq = ref(0.33);
     const wk = ref(0.33);
+
+    function scoreClass(v) { if (!v || v===0) return 'bad'; if (v>=0.667) return 'good'; if (v>=0.333) return 'ok'; return 'bad'; }
 
     const totalChunks = computed(() => docs.value.reduce((s, d) => s + (d.chunks || 0), 0));
 
@@ -507,6 +608,7 @@ createApp({
           const elapsed = ((Date.now() - uploadStartTime.value) / 1000).toFixed(1);
           uploadMsg.value = `✅ ${j.filename}（${j.chunks} 块, ${j.size_chars} 字符, ${elapsed}s）`;
           await loadDocs();
+      await loadEval();
         } catch (err) {
           uploadMsg.value = `❌ ${f.name}: ${err.message}`;
           uploadError.value = true;
@@ -533,6 +635,7 @@ createApp({
         await fetch(API + `/api/documents/${encodeURIComponent(doc.doc_id)}`, { method: 'DELETE' });
         deleteTarget.value = null;
         await loadDocs();
+      await loadEval();
       } catch {}
     }
 
@@ -540,6 +643,7 @@ createApp({
       try {
         const r = await fetch(API + '/api/stats');
         const j = await r.json();
+        evalQueries.value = j.num_queries || 0;
         statsText.value = j.report || JSON.stringify(j.metrics || {}, null, 2);
         metricsQueries.value = j.metrics?.total_queries || 0;
         if (j.metrics?.avg_time_ms) {
@@ -549,6 +653,37 @@ createApp({
         statsText.value = '获取报告失败';
       }
     }
+
+    async function runEval() {
+        evalRunning.value = true;
+        evalLog.value = 'Starting eval...';
+        try {
+          const r = await fetch(API + '/api/eval/run', { method: 'POST' });
+          const j = await r.json();
+          if (j.status === 'ok' && j.report) {
+            evalData.value = j.report;
+            evalQueries.value = j.report.num_queries || 0;
+            evalLog.value = '✅ 评估完成 (' + j.report.num_queries + ' queries)';
+          } else {
+            evalLog.value = '❌ ' + (j.message || JSON.stringify(j).substring(0,200));
+          }
+        } catch(e) {
+          evalLog.value = '❌ ' + e.message;
+        } finally {
+          evalRunning.value = false;
+        }
+      }
+
+      async function loadEval() {
+        try {
+          const r = await fetch(API + '/api/eval/report');
+          const j = await r.json();
+          if (j.status !== 'no_report') {
+            evalData.value = j;
+            evalQueries.value = j.num_queries || 0;
+          }
+        } catch { /* no report yet */ }
+      }
 
     // ── trace methods ──
     async function loadTraces() {
@@ -580,6 +715,7 @@ createApp({
 
     onMounted(async () => {
       await loadDocs();
+      await loadEval();
     });
 
     onUnmounted(() => {
@@ -591,6 +727,7 @@ createApp({
       metricsQueries, avgTime, totalChunks, deleteTarget,
       handleUpload, handleDrop, confirmDelete, doDelete, fetchStats,
       tab, traces, selectedTraceIdx, traceDetail, loadTraces, selectTrace, fmtMs,
+      runEval, loadEval, evalData, evalRunning, evalLog, evalQueries, evalDocs, scoreClass,
       vw, wc, wq, wk,
     };
   }

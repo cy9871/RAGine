@@ -525,6 +525,8 @@ class Retriever:
                     keyword_score=ks / kw_weight if kw_weight > 0 else 0.0,
                 )
 
+        top_results = sorted(scores.values(), key=lambda x: x.score, reverse=True)
+
         for rank, r in enumerate(top_results[:30]):
             fusion_hits.append(FusionHit(
                 chunk_id=r.chunk.id,

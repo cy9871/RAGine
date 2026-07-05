@@ -91,8 +91,8 @@ class QueryTrace:
 
     query_id: str
     question: str
-    rewritten_query: str = ""
     timestamp: str
+    rewritten_query: str = ""
 
     # ═══ stage latencies ═══
     retrieve_ms: float = 0.0
