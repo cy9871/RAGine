@@ -186,6 +186,7 @@ class QueryRequest(BaseModel):
     question: str = Field(..., min_length=1, description="The question to ask")
     top_k: int = Field(default=5, ge=1, le=50, description="Number of results to return")
     conversation_id: str | None = Field(default=None, description="Conversation id for multi-turn context")
+    doc_name: str | None = Field(default=None, description="Optional filter: search only this doc")
 
 
 class SourceOut(BaseModel):
@@ -298,7 +299,8 @@ async def query(req: QueryRequest):
 
     try:
         answer = await engine.query(req.question, top_k=req.top_k,
-                                    conversation_id=req.conversation_id)
+                                    conversation_id=req.conversation_id,
+                                    doc_name=req.doc_name)
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -480,7 +482,8 @@ async def query_stream(req: QueryRequest):
     async def event_generator():
         try:
             async for event in engine.query_stream(req.question, top_k=req.top_k,
-                                                     conversation_id=req.conversation_id):
+                                                     conversation_id=req.conversation_id,
+                                                     doc_name=req.doc_name):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except Exception as e:
             loguru_logger.opt(exception=True).error("Stream error: {}", e)

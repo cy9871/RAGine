@@ -356,7 +356,7 @@ class Retriever:
 
     # ── search ──────────────────────────────────────────
 
-    def search(self, query: str, top_k: int = 10) -> list[SearchResult]:
+    def search(self, query: str, top_k: int = 10, doc_name: str | None = None) -> list[SearchResult]:
         """Hybrid search: vector (ChromaDB ×3) + keyword (ES).
 
         When ES is unavailable, operates in pure-vector mode.
@@ -382,9 +382,11 @@ class Retriever:
         q_emb = self._embedder([query])
         k = min(config.TOP_K_VECTOR, n)
 
-        v_content = self._col_content.query(query_embeddings=q_emb, n_results=k)
-        v_questions = self._col_questions.query(query_embeddings=q_emb, n_results=k)
-        v_keywords = self._col_keywords.query(query_embeddings=q_emb, n_results=k)
+        where = {"doc_name": doc_name} if doc_name else None
+
+        v_content = self._col_content.query(query_embeddings=q_emb, n_results=k, where=where)
+        v_questions = self._col_questions.query(query_embeddings=q_emb, n_results=k, where=where)
+        v_keywords = self._col_keywords.query(query_embeddings=q_emb, n_results=k, where=where)
 
         vsim: dict[str, float] = {}
         for col_result, w in [(v_content, wc), (v_questions, wq), (v_keywords, wk)]:
@@ -398,6 +400,8 @@ class Retriever:
 
         for i, cid in enumerate(self._chunk_ids):
             chunk = self._chunks[cid]
+            if doc_name and chunk.doc_name != doc_name:
+                continue
             vs = vsim.get(cid, 0.0) * vw
             ks = kw_score_map.get(cid, 0.0) * kw_weight
             total = vs + ks
@@ -412,7 +416,7 @@ class Retriever:
         ranked = sorted(scores.values(), key=lambda x: x.score, reverse=True)
         return ranked[:top_k]
 
-    def search_traced(self, query: str, top_k: int = 10) -> tuple[list[SearchResult], dict]:
+    def search_traced(self, query: str, top_k: int = 10, doc_name: str | None = None) -> tuple[list[SearchResult], dict]:
         """Same as search() but also returns detailed intermediate results for tracing.
 
         Returns (results, detail) where detail contains:
@@ -463,9 +467,11 @@ class Retriever:
         q_emb = self._embedder([query])
         k = min(config.TOP_K_VECTOR, n)
 
-        v_content = self._col_content.query(query_embeddings=q_emb, n_results=k)
-        v_questions = self._col_questions.query(query_embeddings=q_emb, n_results=k)
-        v_keywords = self._col_keywords.query(query_embeddings=q_emb, n_results=k)
+        where = {"doc_name": doc_name} if doc_name else None
+
+        v_content = self._col_content.query(query_embeddings=q_emb, n_results=k, where=where)
+        v_questions = self._col_questions.query(query_embeddings=q_emb, n_results=k, where=where)
+        v_keywords = self._col_keywords.query(query_embeddings=q_emb, n_results=k, where=where)
 
         def _build_semantic_hits(col_result, limit=10):
             hits = []
@@ -506,6 +512,8 @@ class Retriever:
 
         for i, cid in enumerate(self._chunk_ids):
             chunk = self._chunks[cid]
+            if doc_name and chunk.doc_name != doc_name:
+                continue
             vs = vsim.get(cid, 0.0) * vw
             ks = kw_score_map.get(cid, 0.0) * kw_weight
             total = vs + ks
@@ -516,9 +524,6 @@ class Retriever:
                     vector_score=vs / vw if vw > 0 else 0.0,
                     keyword_score=ks / kw_weight if kw_weight > 0 else 0.0,
                 )
-
-        ranked = sorted(scores.values(), key=lambda x: x.score, reverse=True)
-        top_results = ranked[:top_k]
 
         for rank, r in enumerate(top_results[:30]):
             fusion_hits.append(FusionHit(

@@ -196,7 +196,7 @@ class Engine:
 
     # ── query ───────────────────────────────────────────
 
-    async def query(self, question: str, top_k: int = 5, conversation_id: str | None = None) -> Answer:
+    async def query(self, question: str, top_k: int = 5, conversation_id: str | None = None, doc_name: str | None = None) -> Answer:
         """Ask a question.
 
         Pipeline: search (vector + keyword) → weighted fusion → rerank → answer.
@@ -236,7 +236,7 @@ class Engine:
 
             # 1) hybrid search with tracing
             t0 = time.perf_counter()
-            results, detail = self._retriever.search_traced(search_query, top_k=max(top_k * 4, 20))
+            results, detail = self._retriever.search_traced(search_query, top_k=max(top_k * 4, 20), doc_name=doc_name)
             retrieve_ms = (time.perf_counter() - t0) * 1000
 
             trace.retrieve_ms = retrieve_ms
@@ -353,7 +353,7 @@ class Engine:
                 )
             raise
 
-    async def query_stream(self, question: str, top_k: int = 5, conversation_id: str | None = None):
+    async def query_stream(self, question: str, top_k: int = 5, conversation_id: str | None = None, doc_name: str | None = None):
         """Streaming query: search → fusion → rerank → stream tokens.
 
         Yields SSE-style dicts from generate_stream().
@@ -371,7 +371,7 @@ class Engine:
             search_query = await self._rewrite_query(question, history)
 
         # 1) search
-        results = await self._retriever.search(search_query, top_k=max(top_k * 4, 20))
+        results = await self._retriever.search(search_query, top_k=max(top_k * 4, 20), doc_name=doc_name)
 
         # 2) rerank
         if len(results) > top_k:
