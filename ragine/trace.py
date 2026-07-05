@@ -35,24 +35,19 @@ class SemanticDetail:
 
 @dataclass
 class KeywordHit:
-    """A single hit from ES or BM25 keyword search."""
+    """A single hit from ES keyword search."""
     chunk_id: str
     content_preview: str
     doc_name: str
     es_score: Optional[float] = None
-    bm25_content: float = 0.0
-    bm25_questions: float = 0.0
-    bm25_keywords: float = 0.0
-    bm25_fused: float = 0.0
 
 
 @dataclass
 class KeywordDetail:
-    """Keyword search: ES or BM25 results before fusion."""
-    backend: str  # "elasticsearch" or "bm25"
+    """Keyword search: ES results before fusion."""
+    backend: str  # "elasticsearch" or "none"
     hits: list[KeywordHit] = field(default_factory=list)
     n_es_hits: int = 0
-    n_bm25_hits: int = 0
 
 
 @dataclass

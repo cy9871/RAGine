@@ -12,7 +12,7 @@ from ragine.embedder import get_embedder
 
 # Read auth token
 TOKEN = json.load(open(os.path.expanduser("~/.qclaw/openclaw.json")))["gateway"]["auth"]["token"]
-BASE_URL = "http://127.0.0.1:57036/v1"
+BASE_URL = "http://127.0.0.1:50863/v1"
 
 
 def llm(prompt: str, max_tokens: int = 150) -> str:
@@ -107,8 +107,6 @@ def main():
         except Exception as e:
             print(f"✗ {e}", flush=True)
 
-    # Rebuild BM25
-    engine._retriever._bm25.index(list(engine._retriever._chunks.values()))
     if engine._retriever._es_available:
         engine._retriever._es.index_chunks(list(engine._retriever._chunks.values()))
 

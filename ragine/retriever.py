@@ -1,27 +1,27 @@
-"""Hybrid retrieval — vector + keyword dual-path with three-way scoring.
+"""Hybrid retrieval — vector + ES keyword dual-path with three-way scoring.
 
 Vector search:  BGE embeddings (content / questions / keywords), ChromaDB persistent.
-Keyword search: Elasticsearch (primary) → in-memory BM25 (fallback).
-Each signal scored independently, then fused with configurable weights.
+Keyword search: Elasticsearch multi_match ×3 fields.
+
+When ES is unavailable (RAGINE_ES_ENABLED=false), falls back to pure vector search
+with VECTOR_WEIGHT=1.0 — no BM25, no in-memory keyword index.
 
 Architecture:
-  ┌─────────────────────────────────────────────────────┐
-  │                    Query                            │
-  ├──────────────────┬──────────────────────────────────┤
-  │  Vector Path     │  Keyword Path                    │
-  │  (ChromaDB ×3)   │  (ES multi_match ×3 fields)     │
-  │  BGE embedding   │  OR BM25 ×3 (fallback)           │
-  ├──────────────────┴──────────────────────────────────┤
-  │           Weighted Fusion (VECTOR_W × KW_W)         │
-  └─────────────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────────────────┐
+  │                       Query                              │
+  ├─────────────────────┬────────────────────────────────────┤
+  │  Vector Path        │  Keyword Path (ES only)            │
+  │  (ChromaDB ×3)      │  (ES multi_match ×3 fields)        │
+  │  BGE embedding      │                                    │
+  ├─────────────────────┴────────────────────────────────────┤
+  │  Weighted Fusion (VECTOR_W × KW_W) or pure vector        │
+  └──────────────────────────────────────────────────────────┘
 """
 from __future__ import annotations
 
 import json
 import logging
-import math
-import re
-from collections import Counter
+import time
 from typing import Optional
 
 import chromadb
@@ -32,11 +32,6 @@ from .models import Chunk, SearchResult
 
 logger = logging.getLogger("ragine.retriever")
 
-# ── tokenizer ─────────────────────────────────────────────
-
-def _tokenize(text: str) -> list[str]:
-    return re.findall(r"[\u4e00-\u9fff]|[a-zA-Z0-9]+", text.lower())
-
 
 # ═══════════════════════════════════════════════════════════
 # ES Keyword Backend
@@ -45,9 +40,8 @@ def _tokenize(text: str) -> list[str]:
 class ESKeywordBackend:
     """Elasticsearch keyword search with three-field multi_match.
 
-    ES 是企业级系统的强制基础设施。当 RAGINE_ES_ENABLED=true（默认）时，
-    连接失败会直接抛错，不做静默降级——这是 RAGFlow 的语义。
-    只有显式设置 RAGINE_ES_ENABLED=false 时才走 BM25（开发/单机模式）。
+    ES is the only keyword backend. When RAGINE_ES_ENABLED=false or ES is
+    unreachable, the retriever operates in pure-vector mode (no keyword signal).
     """
 
     def __init__(self, host: str = None, index: str = None, timeout: int = None):
@@ -80,10 +74,10 @@ class ESKeywordBackend:
                     f"Start ES with: docker run -d --name ragine-es -p 9200:9200 "
                     f"-e discovery.type=single-node -e xpack.security.enabled=false "
                     f"elasticsearch:8.17.0\n"
-                    f"Or set RAGINE_ES_ENABLED=false for dev mode (BM25).\n"
+                    f"Or set RAGINE_ES_ENABLED=false for pure-vector mode.\n"
                     f"Error: {e}"
                 ) from e
-            logger.warning("Elasticsearch unavailable (%s), using BM25 (dev mode)", e)
+            logger.warning("Elasticsearch unavailable (%s), keyword path disabled", e)
             self._client = None
             self._available = False
 
@@ -193,7 +187,6 @@ class ESKeywordBackend:
                 },
                 request_timeout=self._timeout,
             )
-            # Normalize scores to 0-1
             hits = resp["hits"]["hits"]
             if not hits:
                 return {}
@@ -202,7 +195,7 @@ class ESKeywordBackend:
                 return {}
             return {h["_id"]: h["_score"] / max_score for h in hits}
         except Exception as e:
-            logger.warning("ES search failed (%s), falling back to BM25", e)
+            logger.warning("ES search failed (%s)", e)
             return {}
 
     def delete_chunks(self, chunk_ids: list[str]) -> int:
@@ -216,7 +209,6 @@ class ESKeywordBackend:
                 refresh=True,
                 wait_for_completion=False,
             )
-            import time
             time.sleep(0.5)  # wait for async refresh
             return resp.get("deleted", 0)
         except Exception as e:
@@ -229,82 +221,16 @@ class ESKeywordBackend:
 
 
 # ═══════════════════════════════════════════════════════════
-# BM25 Fallback — same three-index structure as before
-# ═══════════════════════════════════════════════════════════
-
-class BM25Index:
-    """BM25 scorer for a single text field."""
-
-    def __init__(self, k1: float = 1.2, b: float = 0.75):
-        self.k1 = k1
-        self.b = b
-        self.corpus: list[list[str]] = []
-        self.doc_lens: list[int] = []
-        self.avgdl: float = 0.0
-        self.df: Counter = Counter()
-        self.N: int = 0
-
-    def index(self, documents: list[str]) -> None:
-        self.corpus = [_tokenize(d) for d in documents]
-        self.doc_lens = [len(t) for t in self.corpus]
-        self.N = len(self.corpus)
-        self.avgdl = sum(self.doc_lens) / max(self.N, 1)
-        self.df.clear()
-        for tokens in self.corpus:
-            for term in set(tokens):
-                self.df[term] += 1
-
-    def score_all(self, query: str) -> list[float]:
-        query_tokens = _tokenize(query)
-        scores = [0.0] * self.N
-        for term in query_tokens:
-            df_t = self.df.get(term, 0)
-            if df_t == 0:
-                continue
-            idf = math.log((self.N - df_t + 0.5) / (df_t + 0.5) + 1.0)
-            for i, tokens in enumerate(self.corpus):
-                tf = tokens.count(term)
-                if tf == 0:
-                    continue
-                numerator = tf * (self.k1 + 1)
-                denominator = tf + self.k1 * (1 - self.b + self.b * self.doc_lens[i] / self.avgdl)
-                scores[i] += idf * numerator / denominator
-        return scores
-
-
-class ThreeWayBM25:
-    """Three BM25 indices — one per signal."""
-
-    def __init__(self):
-        self.content = BM25Index()
-        self.questions = BM25Index()
-        self.keywords = BM25Index()
-
-    def index(self, chunks: list[Chunk]) -> None:
-        self.content.index([c.content for c in chunks])
-        self.questions.index([" ".join(c.questions) for c in chunks])
-        self.keywords.index([" ".join(c.keywords) for c in chunks])
-
-    def search(self, query: str) -> list[float]:
-        cs = self.content.score_all(query)
-        qs = self.questions.score_all(query)
-        ks = self.keywords.score_all(query)
-        wc, wq, wk = config.THREE_WAY_CONTENT_W, config.THREE_WAY_QUESTION_W, config.THREE_WAY_KEYWORD_W
-        fused = [0.0] * len(cs)
-        for i in range(len(cs)):
-            fused[i] = wc * cs[i] + wq * qs[i] + wk * ks[i]
-        return fused
-
-
-# ═══════════════════════════════════════════════════════════
-# Retriever — ES/B25 keyword + ChromaDB vector → fusion
+# Retriever — ES keyword + ChromaDB vector → fusion
 # ═══════════════════════════════════════════════════════════
 
 class Retriever:
-    """Hybrid search with persistent ChromaDB and optional ES keyword backend.
+    """Hybrid search with persistent ChromaDB and ES keyword backend.
 
-    Keyword path: ES multi_match (primary) → ThreeWayBM25 (fallback).
+    Keyword path: ES multi_match (only; no BM25 fallback).
     Vector path: 3 ChromaDB collections (persistent on disk).
+
+    When ES is unavailable, operates in pure-vector mode (keyword weight = 0).
     """
 
     def __init__(self, persist_dir: str = None) -> None:
@@ -316,12 +242,11 @@ class Retriever:
         self._col_questions = self._chroma.get_or_create_collection("ragine_questions")
         self._col_keywords = self._chroma.get_or_create_collection("ragine_keywords")
 
-        # Keyword backend: ES → BM25 fallback
+        # Keyword backend: ES only
         self._es = ESKeywordBackend() if config.ES_ENABLED else None
-        self._bm25 = ThreeWayBM25()
         self._es_available = self._es is not None and self._es.available
 
-        # Chunk store
+        # Chunk store (in-memory, rebuilt from ChromaDB on restart)
         self._chunks: dict[str, Chunk] = {}
         self._chunk_ids: list[str] = []
         self._embedder, self._embed_dim = get_embedder()
@@ -332,7 +257,9 @@ class Retriever:
     @property
     def keyword_backend(self) -> str:
         """Which keyword backend is active (for observability)."""
-        return "elasticsearch" if self._es_available else "bm25"
+        if self._es_available:
+            return "elasticsearch"
+        return "none"
 
     # ── persistence helpers ────────────────────────────
 
@@ -350,7 +277,6 @@ class Retriever:
             metadatas = existing.get("metadatas") or [{}] * len(ids)
             documents = existing.get("documents") or [""] * len(ids)
 
-            chunks = []
             for i, cid in enumerate(ids):
                 meta = metadatas[i] if i < len(metadatas) else {}
                 doc = documents[i] if i < len(documents) else ""
@@ -364,13 +290,8 @@ class Retriever:
                 )
                 self._chunks[cid] = chunk
                 self._chunk_ids.append(cid)
-                chunks.append(chunk)
 
-            # Rebuild BM25 index
-            if chunks:
-                self._bm25.index(chunks)
-
-            logger.info("Restored %d chunks from disk", len(chunks))
+            logger.info("Restored %d chunks from disk", len(self._chunks))
         except Exception as e:
             logger.warning("Failed to restore chunks from disk: %s", e)
 
@@ -394,18 +315,17 @@ class Retriever:
         questions = [" ".join(c.questions) for c in chunks]
         keywords = [" ".join(c.keywords) for c in chunks]
 
-        # 0) Store chunks first (needed for full BM25 rebuild below)
+        # Store chunks in-memory
         for c in chunks:
             self._chunks[c.id] = c
             if c.id not in self._chunk_ids:
                 self._chunk_ids.append(c.id)
 
-        # 1) Keyword: BM25 rebuild with ALL chunks, ES incremental upsert
-        self._bm25.index([self._chunks[cid] for cid in self._chunk_ids])
+        # Keyword: ES incremental upsert
         if self._es_available:
             self._es.index_chunks(chunks)
 
-        # 2) Vector: three-way BGE embeddings → ChromaDB (with metadata for recovery)
+        # Vector: three-way BGE embeddings → ChromaDB (with metadata for recovery)
         emb_cont = self._embedder(contents)
         emb_ques = self._embedder(questions)
         emb_keys = self._embedder(keywords)
@@ -420,7 +340,7 @@ class Retriever:
     def delete_by_doc_name(self, doc_name: str) -> int:
         """Delete all chunks belonging to a document.
 
-        Removes from ChromaDB, ES, BM25, and internal stores.
+        Removes from ChromaDB, ES, and internal stores.
         Returns number of deleted chunks.
         """
         chunk_ids = [cid for cid, c in self._chunks.items() if c.doc_name == doc_name]
@@ -443,37 +363,31 @@ class Retriever:
             self._chunks.pop(cid, None)
         self._chunk_ids = [cid for cid in self._chunk_ids if cid not in chunk_ids]
 
-        # Rebuild BM25 with remaining chunks
-        remaining = [self._chunks[cid] for cid in self._chunk_ids]
-        self._bm25.index(remaining)
-
         return len(chunk_ids)
 
     # ── search ──────────────────────────────────────────
 
     def search(self, query: str, top_k: int = 10) -> list[SearchResult]:
-        vw = config.VECTOR_WEIGHT
-        kw_weight = 1.0 - vw
-        wc, wq, wk = config.THREE_WAY_CONTENT_W, config.THREE_WAY_QUESTION_W, config.THREE_WAY_KEYWORD_W
+        """Hybrid search: vector (ChromaDB ×3) + keyword (ES).
+
+        When ES is unavailable, operates in pure-vector mode.
+        """
         n = len(self._chunk_ids)
         if n == 0:
             return []
 
-        # ── keyword path: ES or BM25 ──────────────────
+        vw = config.VECTOR_WEIGHT
+        kw_weight = 1.0 - vw if self._es_available else 0.0
+        if not self._es_available:
+            vw = 1.0
+
+        wc, wq, wk = config.THREE_WAY_CONTENT_W, config.THREE_WAY_QUESTION_W, config.THREE_WAY_KEYWORD_W
+
+        # ── keyword path: ES only ──────────────────────
+        kw_score_map: dict[str, float] = {}
         if self._es_available:
             es_scores = self._es.search(query, self._chunk_ids)
-            if es_scores:
-                # ES scores already normalized 0-1, use as keyword scores
-                kw_score_map = {cid: es_scores.get(cid, 0.0) for cid in self._chunk_ids}
-            else:
-                # ES returned empty → fall back to BM25
-                kw_fused = self._bm25.search(query)
-                kw_max = max(kw_fused) if max(kw_fused) > 0 else 1.0
-                kw_score_map = {self._chunk_ids[i]: kw_fused[i] / kw_max for i in range(n)}
-        else:
-            kw_fused = self._bm25.search(query)
-            kw_max = max(kw_fused) if max(kw_fused) > 0 else 1.0
-            kw_score_map = {self._chunk_ids[i]: kw_fused[i] / kw_max for i in range(n)}
+            kw_score_map = {cid: es_scores.get(cid, 0.0) for cid in self._chunk_ids}
 
         # ── vector path: three separate ChromaDB searches ──
         q_emb = self._embedder([query])
@@ -514,108 +428,45 @@ class Retriever:
 
         Returns (results, detail) where detail contains:
             semantic: per-collection hits before fusion
-            keyword: ES/BM25 hits before fusion
+            keyword: ES hits before fusion (or None if ES unavailable)
             fusion: vector_score, keyword_score, fused_score per chunk
         """
         from .trace import (FusionHit, KeywordDetail, KeywordHit, SemanticDetail,
                              SemanticHit)
 
-        vw = config.VECTOR_WEIGHT
-        kw_weight = 1.0 - vw
-        wc, wq, wk = config.THREE_WAY_CONTENT_W, config.THREE_WAY_QUESTION_W, config.THREE_WAY_KEYWORD_W
         n = len(self._chunk_ids)
         if n == 0:
             return [], {"semantic": None, "keyword": None, "fusion": []}
 
+        vw = config.VECTOR_WEIGHT
+        kw_weight = 1.0 - vw if self._es_available else 0.0
+        if not self._es_available:
+            vw = 1.0
+
+        wc, wq, wk = config.THREE_WAY_CONTENT_W, config.THREE_WAY_QUESTION_W, config.THREE_WAY_KEYWORD_W
+
         detail: dict = {}
 
-        # ── keyword path: ES or BM25 ──────────────────
-        es_scores: dict[str, float] = {}
-        kw_raw: dict[str, float] = {}  # bm25 raw fused
+        # ── keyword path: ES only ──────────────────────
+        kw_score_map: dict[str, float] = {}
         kw_detail = KeywordDetail(backend=self.keyword_backend)
 
         if self._es_available:
             es_scores = self._es.search(query, self._chunk_ids)
-            if es_scores:
-                kw_score_map = {cid: es_scores.get(cid, 0.0) for cid in self._chunk_ids}
-                kw_detail.n_es_hits = len([s for s in es_scores.values() if s > 0])
-                # Also get BM25 for comparison
-                bm25_raw = self._bm25.search(query)
-                bm25_max = max(bm25_raw) if max(bm25_raw) > 0 else 1.0
-            else:
-                kw_fused = self._bm25.search(query)
-                kw_max = max(kw_fused) if max(kw_fused) > 0 else 1.0
-                kw_score_map = {self._chunk_ids[i]: kw_fused[i] / kw_max for i in range(n)}
-                # Get individual BM25 scores
-                bm25_raw = [kw_fused[i] for i in range(n)]
-                bm25_max = max(bm25_raw) if max(bm25_raw) > 0 else 1.0
-                # Get per-field BM25
-                bm25_c = self._bm25.content.score_all(query)
-                bm25_q = self._bm25.questions.score_all(query)
-                bm25_k = self._bm25.keywords.score_all(query)
-                for i in range(len(self._chunk_ids)):
-                    kw_raw[self._chunk_ids[i]] = (
-                        wc * bm25_c[i] + wq * bm25_q[i] + wk * bm25_k[i]
-                    )
-        else:
-            kw_fused = self._bm25.search(query)
-            kw_max = max(kw_fused) if max(kw_fused) > 0 else 1.0
-            kw_score_map = {self._chunk_ids[i]: kw_fused[i] / kw_max for i in range(n)}
-            bm25_c = self._bm25.content.score_all(query)
-            bm25_q = self._bm25.questions.score_all(query)
-            bm25_k = self._bm25.keywords.score_all(query)
-            for i, cid in enumerate(self._chunk_ids):
-                kw_raw[cid] = wc * bm25_c[i] + wq * bm25_q[i] + wk * bm25_k[i]
+            kw_score_map = {cid: es_scores.get(cid, 0.0) for cid in self._chunk_ids}
+            kw_detail.n_es_hits = len([s for s in es_scores.values() if s > 0])
 
-            # Build BM25 keyword hits
-            bm25_max = max(
-                [wc * bm25_c[i] + wq * bm25_q[i] + wk * bm25_k[i] for i in range(len(self._chunk_ids))],
-                default=1.0
-            )
-            if bm25_max <= 0:
-                bm25_max = 1.0
-
-            kw_detail.n_bm25_hits = len([v for v in kw_raw.values() if v > 0])
-            sorted_kw = sorted(kw_raw.items(), key=lambda x: x[1], reverse=True)
-            for rank, (cid, score) in enumerate(sorted_kw[:20]):
-                c = self._chunks[cid]
-                i = self._chunk_ids.index(cid)
-                kw_detail.hits.append(KeywordHit(
-                    chunk_id=cid,
-                    content_preview=c.content[:200],
-                    doc_name=c.doc_name,
-                    bm25_content=bm25_c[i] if i < len(bm25_c) else 0.0,
-                    bm25_questions=bm25_q[i] if i < len(bm25_q) else 0.0,
-                    bm25_keywords=bm25_k[i] if i < len(bm25_k) else 0.0,
-                    bm25_fused=kw_raw[cid],
-                    es_score=es_scores.get(cid) if self._es_available else None,
-                ))
-
-        # Also build keyword detail when ES is available
-        if self._es_available and es_scores:
             sorted_es = sorted(es_scores.items(), key=lambda x: x[1], reverse=True)
-            bm25_c = self._bm25.content.score_all(query)
-            bm25_q = self._bm25.questions.score_all(query)
-            bm25_k = self._bm25.keywords.score_all(query)
             for rank, (cid, score) in enumerate(sorted_es[:20]):
                 if score <= 0:
                     continue
                 c = self._chunks[cid]
-                try:
-                    i = self._chunk_ids.index(cid)
-                except ValueError:
-                    continue
                 kw_detail.hits.append(KeywordHit(
                     chunk_id=cid,
                     content_preview=c.content[:200],
                     doc_name=c.doc_name,
                     es_score=score,
-                    bm25_content=bm25_c[i] if i < len(bm25_c) else 0.0,
-                    bm25_questions=bm25_q[i] if i < len(bm25_q) else 0.0,
-                    bm25_keywords=bm25_k[i] if i < len(bm25_k) else 0.0,
-                    bm25_fused=kw_raw.get(cid, 0.0),
                 ))
-            kw_detail.n_bm25_hits = len([v for v in kw_raw.values() if v > 0]) if kw_raw else 0
 
         detail["keyword"] = kw_detail
 
