@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ragine import Engine
-from ragine.chunker import _generate_questions, _generate_keywords
+from ragine.chunker import _annotate_batch
 from ragine import config
 from ragine.embedder import get_embedder
 
@@ -16,7 +16,7 @@ from ragine.embedder import get_embedder
 async def main():
     engine = Engine()
     embedder, embed_dim = get_embedder()
-    
+
     total = len(engine._retriever)
     print(f"Total chunks: {total}")
 
@@ -32,30 +32,20 @@ async def main():
         print("All chunks already annotated!")
         return
 
-    batch_size = 5
+    # Batch annotate: up to 10 chunks per LLM call
+    batch_size = 10
     annotated = 0
     for i in range(0, len(to_annotate), batch_size):
         batch = to_annotate[i : i + batch_size]
-        tasks = []
+        await _annotate_batch(batch, config.AUTO_QUESTIONS, config.AUTO_KEYWORDS)
+
+        # Update ChromaDB for annotated chunks
         for c in batch:
-            tasks.append(_generate_questions(c.content, config.AUTO_QUESTIONS))
-            tasks.append(_generate_keywords(c.content, config.AUTO_KEYWORDS))
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        for j, c in enumerate(batch):
-            qi, ki = j * 2, j * 2 + 1
-            qs = results[qi] if not isinstance(results[qi], Exception) else []
-            ks = results[ki] if not isinstance(results[ki], Exception) else []
-            c.questions = qs
-            c.keywords = ks
-
-            # Embed joined text
-            q_text = "\n".join(qs) if qs else " "
-            k_text = " ".join(ks) if ks else " "
+            q_text = "\n".join(c.questions) if c.questions else " "
+            k_text = " ".join(c.keywords) if c.keywords else " "
             emb_q = embedder([q_text])
             emb_k = embedder([k_text])
 
-            # Upsert: delete first then add (avoids dimension mismatch)
             try:
                 engine._retriever._col_questions.delete(ids=[c.id])
             except Exception:
