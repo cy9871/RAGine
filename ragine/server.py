@@ -461,6 +461,40 @@ async def admin():
     return _serve_html("admin.html")
 
 
+@app.post("/api/query/stream")
+async def query_stream(req: QueryRequest):
+    """Streaming query — SSE (Server-Sent Events) endpoint.
+
+    Returns text/event-stream with events:
+      - data: {"type":"token","content":"..."}  (incremental tokens)
+      - data: {"type":"done","content":"...","sources":[...],"confidence":...}  (final)
+    """
+    from fastapi.responses import StreamingResponse
+
+    engine = _engine()
+    if engine.doc_count == 0:
+        raise HTTPException(400, "No documents ingested yet.")
+
+    async def event_generator():
+        try:
+            async for event in engine.query_stream(req.question, top_k=req.top_k):
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            loguru_logger.opt(exception=True).error("Stream error: {}", e)
+            err = {"type": "error", "content": str(e)}
+            yield f"data: {json.dumps(err, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",  # disable nginx buffering
+        },
+    )
+
+
 @app.get("/health")
 async def health():
     engine = _engine()

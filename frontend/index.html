@@ -202,7 +202,7 @@ createApp({
 
       try {
         const t0 = Date.now();
-        const r = await fetch(API + '/api/query', {
+        const r = await fetch(API + '/api/query/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ question: q, top_k: 5 }),
@@ -211,18 +211,78 @@ createApp({
           const e = await r.json();
           throw new Error(e.detail || e.message || r.statusText);
         }
-        const j = await r.json();
+
+        // SSE streaming reader
+        const reader = r.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let fullContent = '';
+        let finalData = null;
+
         messages.value.push({
           role: 'assistant',
-          content: j.content,
-          sources: j.sources,
-          confidence: j.confidence,
-          totalMs: Date.now() - t0,
+          content: '',
+          sources: [],
+          confidence: 0,
+          totalMs: 0,
+          streaming: true,
         });
+        const idx = messages.value.length - 1;
+        loading.value = false;
+        scrollBottom();
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            try {
+              const data = JSON.parse(line.slice(6));
+              if (data.type === 'token') {
+                fullContent += data.content;
+                messages.value[idx].content = fullContent;
+                scrollBottom();
+              } else if (data.type === 'done') {
+                finalData = data;
+                messages.value[idx].content = data.content;
+                messages.value[idx].sources = data.sources;
+                messages.value[idx].confidence = data.confidence;
+                messages.value[idx].totalMs = Date.now() - t0;
+                messages.value[idx].streaming = false;
+                scrollBottom();
+              } else if (data.type === 'error') {
+                messages.value[idx].content = '❌ ' + data.content;
+                messages.value[idx].streaming = false;
+              }
+            } catch (e) { /* skip malformed lines */ }
+          }
+        }
+
+        // Flush remaining buffer
+        if (buffer.startsWith('data: ')) {
+          try {
+            const data = JSON.parse(buffer.slice(6));
+            if (data.type === 'done' && !finalData) {
+              messages.value[idx].content = data.content;
+              messages.value[idx].sources = data.sources;
+              messages.value[idx].confidence = data.confidence;
+              messages.value[idx].totalMs = Date.now() - t0;
+              messages.value[idx].streaming = false;
+            }
+          } catch (e) {}
+        }
+
+        if (!finalData) {
+          messages.value[idx].streaming = false;
+        }
       } catch (err) {
         messages.value.push({
           role: 'assistant',
-          content: `❌ ${err.message}`,
+          content: '❌ ' + err.message,
           sources: [], confidence: 0,
         });
       } finally {

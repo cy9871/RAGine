@@ -4,6 +4,9 @@ Every claim about data, time, causality, or definitions must cite its source chu
 """
 from __future__ import annotations
 
+import re
+from typing import AsyncGenerator
+
 from . import config
 from .llm import get_client, get_model
 from .models import Answer, Citation, SearchResult
@@ -42,6 +45,25 @@ def _build_context(results: list[SearchResult], max_chars: int = 6000) -> tuple[
     return "\n\n".join(parts), mapping
 
 
+def _extract_citations(
+    content: str, mapping: dict[int, SearchResult], top_k: int
+) -> tuple[list[Citation], float]:
+    """Extract citations from generated answer text."""
+    cited_nums = set(int(n) for n in re.findall(r"\[(\d+)\]", content))
+    sources: list[Citation] = []
+    for n in sorted(cited_nums):
+        if n in mapping:
+            r = mapping[n]
+            sources.append(Citation(
+                chunk_id=r.chunk.id,
+                doc_name=r.chunk.doc_name,
+                excerpt=r.chunk.content[:200],
+                position=r.chunk.position,
+            ))
+    confidence = len(cited_nums) / max(top_k, 1) if top_k > 0 else 0.0
+    return sources, confidence
+
+
 async def generate(query: str, results: list[SearchResult]) -> Answer:
     """Generate an answer with source citations.
 
@@ -69,21 +91,57 @@ async def generate(query: str, results: list[SearchResult]) -> Answer:
     )
     content = resp.choices[0].message.content or ""
 
-    # extract citations from answer text
-    import re
-    cited_nums = set(int(n) for n in re.findall(r"\[(\d+)\]", content))
-    sources: list[Citation] = []
-    for n in sorted(cited_nums):
-        if n in mapping:
-            r = mapping[n]
-            sources.append(Citation(
-                chunk_id=r.chunk.id,
-                doc_name=r.chunk.doc_name,
-                excerpt=r.chunk.content[:200],
-                position=r.chunk.position,
-            ))
-
-    # crude confidence: fraction of top results cited
-    confidence = len(cited_nums) / max(len(results[:5]), 1) if results else 0.0
+    sources, confidence = _extract_citations(content, mapping, len(results[:5]))
 
     return Answer(content=content, sources=sources, confidence=confidence)
+
+
+async def generate_stream(query: str, results: list[SearchResult]) -> AsyncGenerator[dict, None]:
+    """Stream answer tokens via SSE, then emit citations at end.
+
+    Yields dicts: {"type": "token", "content": "..."} then
+                   {"type": "done", "content": "...", "sources": [...], "confidence": ...}.
+
+    Args:
+        query: The user's question.
+        results: Top search results from retrieval + reranking.
+    """
+    if not results:
+        yield {"type": "token", "content": "抱歉，未找到相关文档来回答这个问题。"}
+        yield {"type": "done", "content": "抱歉，未找到相关文档来回答这个问题。",
+               "sources": [], "confidence": 0.0}
+        return
+
+    ctx, mapping = _build_context(results)
+    client = get_client()
+
+    stream = await client.chat.completions.create(
+        model=get_model(),
+        messages=[
+            {"role": "system", "content": CITATION_SYSTEM},
+            {"role": "user", "content": f"Question: {query}\n\n{ctx}\n\nAnswer:"},
+        ],
+        temperature=0.3,
+        max_tokens=config.MAX_ANSWER_TOKENS,
+        stream=True,
+    )
+
+    full_content = ""
+    async for chunk in stream:
+        token = chunk.choices[0].delta.content or ""
+        if token:
+            full_content += token
+            yield {"type": "token", "content": token}
+
+    sources, confidence = _extract_citations(full_content, mapping, len(results[:5]))
+
+    yield {
+        "type": "done",
+        "content": full_content,
+        "sources": [
+            {"chunk_id": s.chunk_id, "doc_name": s.doc_name,
+             "excerpt": s.excerpt, "position": s.position}
+            for s in sources
+        ],
+        "confidence": confidence,
+    }

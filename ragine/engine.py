@@ -20,7 +20,7 @@ from typing import Optional
 from . import config
 from .chunker import chunk_document
 from .eval import MetricsCollector, MetricsReport, Timer
-from .generator import generate
+from .generator import generate, generate_stream
 from .models import Answer, Chunk
 from .reranker import rerank
 from .retriever import Retriever
@@ -332,6 +332,30 @@ class Engine:
                     error=str(exc),
                 )
             raise
+
+    async def query_stream(self, question: str, top_k: int = 5):
+        """Streaming query: search → fusion → rerank → stream tokens.
+
+        Yields SSE-style dicts from generate_stream().
+        """
+        if self.doc_count == 0:
+            yield {"type": "token", "content": "No documents ingested yet."}
+            yield {"type": "done", "content": "No documents ingested yet.",
+                   "sources": [], "confidence": 0.0}
+            return
+
+        # 1) search
+        results = await self._retriever.search(question, top_k=max(top_k * 4, 20))
+
+        # 2) rerank
+        if len(results) > top_k:
+            results = await rerank(question, results, top_n=top_k)
+        else:
+            results = results[:top_k]
+
+        # 3) stream generate
+        async for event in generate_stream(question, results[:top_k]):
+            yield event
 
     # ── stats ───────────────────────────────────────────
 
