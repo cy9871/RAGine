@@ -227,9 +227,16 @@ class Engine:
         )
 
         try:
+            # 0) query rewriting (for search, not generation)
+            search_query = question
+            if config.QUERY_REWRITE_ENABLED:
+                history = self._get_history(conversation_id)
+                search_query = await self._rewrite_query(question, history)
+                trace.rewritten_query = search_query
+
             # 1) hybrid search with tracing
             t0 = time.perf_counter()
-            results, detail = self._retriever.search_traced(question, top_k=max(top_k * 4, 20))
+            results, detail = self._retriever.search_traced(search_query, top_k=max(top_k * 4, 20))
             retrieve_ms = (time.perf_counter() - t0) * 1000
 
             trace.retrieve_ms = retrieve_ms
@@ -357,8 +364,14 @@ class Engine:
                    "sources": [], "confidence": 0.0}
             return
 
+        # 0) query rewriting (for search, not generation)
+        search_query = question
+        if config.QUERY_REWRITE_ENABLED:
+            history = self._get_history(conversation_id)
+            search_query = await self._rewrite_query(question, history)
+
         # 1) search
-        results = await self._retriever.search(question, top_k=max(top_k * 4, 20))
+        results = await self._retriever.search(search_query, top_k=max(top_k * 4, 20))
 
         # 2) rerank
         if len(results) > top_k:
@@ -379,6 +392,48 @@ class Engine:
         # Store this turn in conversation history
         if conversation_id:
             self._append_turn(conversation_id, question, full_content)
+
+    # ── query rewriting ─────────────────────────────────
+
+    async def _rewrite_query(self, question: str, history: list[dict[str, str]] | None) -> str:
+        """Rewrite a user query into a standalone, concrete search query.
+
+        Uses conversation history to expand pronouns ("it", "this", "he")
+        and vague references into specific terms.
+        """
+        from .llm import get_client, get_model
+
+        client = get_client()
+        history_text = ""
+        if history:
+            lines = ["Recent conversation:"]
+            for turn in history:
+                lines.append(f"User: {turn['user']}")
+                lines.append(f"Assistant: {turn['assistant']}")
+            history_text = "\n".join(lines)
+
+        resp = await client.chat.completions.create(
+            model=get_model(),
+            messages=[
+                {"role": "system", "content": (
+                    "Rewrite the user's question into a standalone, keyword-rich search query.\n"
+                    "Rules:\n"
+                    "- Expand vague pronouns (\"it\", \"this\", \"those\", \"he\", \"she\") using conversation history\n"
+                    "- Add relevant technical terms and synonyms\n"
+                    "- Keep it short (1-2 sentences)\n"
+                    "- Output ONLY the rewritten query, no explanations, no prefixes\n"
+                    f"{history_text}"
+                )},
+                {"role": "user", "content": question},
+            ],
+            temperature=0.1,
+            max_tokens=200,
+        )
+        rewritten = (resp.choices[0].message.content or "").strip()
+        if not rewritten:
+            return question
+        logger.debug("Query rewritten: %r → %r", question, rewritten)
+        return rewritten
 
     # ── conversation history ───────────────────────────
 

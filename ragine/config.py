@@ -31,6 +31,9 @@ CITATION_ENABLED = os.environ.get("RAGINE_CITATION_ENABLED", "true").lower() == 
 MAX_ANSWER_TOKENS = int(os.environ.get("RAGINE_MAX_ANSWER_TOKENS", "1024"))
 CONVERSATION_TURNS = int(os.environ.get("RAGINE_CONVERSATION_TURNS", "5"))  # 0=off
 
+# ── Query Rewriting ─────────────────────────────────────────
+QUERY_REWRITE_ENABLED = os.environ.get("RAGINE_QUERY_REWRITE", "true").lower() == "true"
+
 # ── Embedding ─────────────────────────────────────────────
 EMBEDDING_MODEL = os.environ.get("RAGINE_EMBEDDING_MODEL", "BAAI/bge-small-zh-v1.5")
 EMBEDDING_DIM = int(os.environ.get("RAGINE_EMBEDDING_DIM", "512"))  # auto-detected from model, fallback only
