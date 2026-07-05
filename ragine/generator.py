@@ -19,6 +19,7 @@ Rules:
 3. Transition sentences and common knowledge do not need citations.
 4. If the passages don't contain enough information to answer, say so honestly.
 5. Write in the same language as the question.
+6. When conversation history is provided, use it to resolve pronouns ("it", "this", "he") and maintain coherence.
 
 Example:
 User: 什么是RAG?
@@ -64,7 +65,22 @@ def _extract_citations(
     return sources, confidence
 
 
-async def generate(query: str, results: list[SearchResult]) -> Answer:
+def _build_user_message(query: str, ctx: str, history: list[dict[str, str]] | None) -> str:
+    """Build the user message with optional conversation history."""
+    parts: list[str] = []
+    if history:
+        parts.append("Recent conversation:")
+        for turn in history:
+            parts.append(f"User: {turn['user']}")
+            parts.append(f"Assistant: {turn['assistant']}")
+        parts.append("")  # blank line separator
+    parts.append(f"Question: {query}")
+    parts.append(f"\n{ctx}")
+    parts.append("\nAnswer:")
+    return "\n".join(parts)
+
+
+async def generate(query: str, results: list[SearchResult], history: list[dict[str, str]] | None = None) -> Answer:
     """Generate an answer with source citations.
 
     Args:
@@ -80,11 +96,13 @@ async def generate(query: str, results: list[SearchResult]) -> Answer:
     ctx, mapping = _build_context(results)
     client = get_client()
 
+    user_content = _build_user_message(query, ctx, history if history else None)
+
     resp = await client.chat.completions.create(
         model=get_model(),
         messages=[
             {"role": "system", "content": CITATION_SYSTEM},
-            {"role": "user", "content": f"Question: {query}\n\n{ctx}\n\nAnswer:"},
+            {"role": "user", "content": user_content},
         ],
         temperature=0.3,
         max_tokens=config.MAX_ANSWER_TOKENS,
@@ -96,7 +114,7 @@ async def generate(query: str, results: list[SearchResult]) -> Answer:
     return Answer(content=content, sources=sources, confidence=confidence)
 
 
-async def generate_stream(query: str, results: list[SearchResult]) -> AsyncGenerator[dict, None]:
+async def generate_stream(query: str, results: list[SearchResult], history: list[dict[str, str]] | None = None) -> AsyncGenerator[dict, None]:
     """Stream answer tokens via SSE, then emit citations at end.
 
     Yields dicts: {"type": "token", "content": "..."} then
@@ -115,11 +133,13 @@ async def generate_stream(query: str, results: list[SearchResult]) -> AsyncGener
     ctx, mapping = _build_context(results)
     client = get_client()
 
+    user_content = _build_user_message(query, ctx, history if history else None)
+
     stream = await client.chat.completions.create(
         model=get_model(),
         messages=[
             {"role": "system", "content": CITATION_SYSTEM},
-            {"role": "user", "content": f"Question: {query}\n\n{ctx}\n\nAnswer:"},
+            {"role": "user", "content": user_content},
         ],
         temperature=0.3,
         max_tokens=config.MAX_ANSWER_TOKENS,

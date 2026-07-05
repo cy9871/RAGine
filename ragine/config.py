@@ -29,6 +29,7 @@ RERANK_MODEL = os.environ.get("RAGINE_RERANK_MODEL", "BAAI/bge-reranker-base")
 # ── Generation ────────────────────────────────────────────
 CITATION_ENABLED = os.environ.get("RAGINE_CITATION_ENABLED", "true").lower() == "true"
 MAX_ANSWER_TOKENS = int(os.environ.get("RAGINE_MAX_ANSWER_TOKENS", "1024"))
+CONVERSATION_TURNS = int(os.environ.get("RAGINE_CONVERSATION_TURNS", "5"))  # 0=off
 
 # ── Embedding ─────────────────────────────────────────────
 EMBEDDING_MODEL = os.environ.get("RAGINE_EMBEDDING_MODEL", "BAAI/bge-small-zh-v1.5")

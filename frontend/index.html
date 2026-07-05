@@ -109,6 +109,7 @@
       <span class="badge" v-if="online">{{ modelName }}</span>
     </div>
     <a class="admin-link" href="/admin">⚙️ 管理端</a>
+    <button class="admin-link" @click="newChat" style="border:none;cursor:pointer;background:none;">🔄 新对话</button>
   </header>
 
   <div class="messages" ref="msgList">
@@ -160,7 +161,13 @@ createApp({
     const messages = ref([]);
     const online = ref(false);
     const modelName = ref('');
+    const conversationId = ref(crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36));
     const msgList = ref(null);
+
+    function newChat() {
+      messages.value = [];
+      conversationId.value = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36);
+    }
 
     function scrollBottom() {
       nextTick(() => {
@@ -205,7 +212,7 @@ createApp({
         const r = await fetch(API + '/api/query/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ question: q, top_k: 5 }),
+          body: JSON.stringify({ question: q, top_k: 5, conversation_id: conversationId.value }),
         });
         if (!r.ok) {
           const e = await r.json();
@@ -297,8 +304,8 @@ createApp({
     });
 
     return {
-      question, loading, messages, online, modelName, msgList,
-      renderContent, sendQuery,
+      question, loading, messages, online, modelName, conversationId, msgList,
+      renderContent, sendQuery, newChat,
     };
   }
 }).mount('#app');

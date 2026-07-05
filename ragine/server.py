@@ -185,6 +185,7 @@ class TextIngestRequest(BaseModel):
 class QueryRequest(BaseModel):
     question: str = Field(..., min_length=1, description="The question to ask")
     top_k: int = Field(default=5, ge=1, le=50, description="Number of results to return")
+    conversation_id: str | None = Field(default=None, description="Conversation id for multi-turn context")
 
 
 class SourceOut(BaseModel):
@@ -296,7 +297,8 @@ async def query(req: QueryRequest):
         raise HTTPException(400, "No documents ingested yet.")
 
     try:
-        answer = await engine.query(req.question, top_k=req.top_k)
+        answer = await engine.query(req.question, top_k=req.top_k,
+                                    conversation_id=req.conversation_id)
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -477,7 +479,8 @@ async def query_stream(req: QueryRequest):
 
     async def event_generator():
         try:
-            async for event in engine.query_stream(req.question, top_k=req.top_k):
+            async for event in engine.query_stream(req.question, top_k=req.top_k,
+                                                     conversation_id=req.conversation_id):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except Exception as e:
             loguru_logger.opt(exception=True).error("Stream error: {}", e)

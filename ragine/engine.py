@@ -63,6 +63,10 @@ class Engine:
         # Restore doc registry from disk
         self._restore_docs()
 
+        # conversation history: {conversation_id: [(Q,A), ...]}
+        self._conversations: dict[str, list[dict[str, str]]] = {}
+        self._max_turns = config.CONVERSATION_TURNS
+
     # ── metrics API ─────────────────────────────────────
 
     @property
@@ -192,11 +196,15 @@ class Engine:
 
     # ── query ───────────────────────────────────────────
 
-    async def query(self, question: str, top_k: int = 5) -> Answer:
+    async def query(self, question: str, top_k: int = 5, conversation_id: str | None = None) -> Answer:
         """Ask a question.
 
         Pipeline: search (vector + keyword) → weighted fusion → rerank → answer.
         When eval/trace is enabled, data is collected automatically.
+
+        Args:
+            conversation_id: if provided, inject recent conversation history
+                into the generator prompt.
         """
         import uuid
         from datetime import datetime, timezone
@@ -261,8 +269,13 @@ class Engine:
 
             # 3) generate answer with citations
             t0 = time.perf_counter()
-            answer = await generate(question, results[:top_k])
+            history = self._get_history(conversation_id)
+            answer = await generate(question, results[:top_k], history)
             answer.query_id = query_id
+
+            # Store this turn in conversation history
+            if conversation_id:
+                self._append_turn(conversation_id, question, answer.content)
             generate_ms = (time.perf_counter() - t0) * 1000
             trace.generate_ms = generate_ms
 
@@ -333,7 +346,7 @@ class Engine:
                 )
             raise
 
-    async def query_stream(self, question: str, top_k: int = 5):
+    async def query_stream(self, question: str, top_k: int = 5, conversation_id: str | None = None):
         """Streaming query: search → fusion → rerank → stream tokens.
 
         Yields SSE-style dicts from generate_stream().
@@ -353,9 +366,38 @@ class Engine:
         else:
             results = results[:top_k]
 
-        # 3) stream generate
-        async for event in generate_stream(question, results[:top_k]):
+        # 3) stream generate with conversation history
+        history = self._get_history(conversation_id)
+        full_content = ""
+        async for event in generate_stream(question, results[:top_k], history):
+            if event.get("type") == "token":
+                full_content += event.get("content", "")
+            elif event.get("type") == "done":
+                full_content = event.get("content", full_content)
             yield event
+
+        # Store this turn in conversation history
+        if conversation_id:
+            self._append_turn(conversation_id, question, full_content)
+
+    # ── conversation history ───────────────────────────
+
+    def _get_history(self, conversation_id: str | None) -> list[dict[str, str]] | None:
+        if not conversation_id or self._max_turns <= 0:
+            return None
+        conv = self._conversations.get(conversation_id)
+        if not conv:
+            return None
+        return conv[-self._max_turns:]
+
+    def _append_turn(self, conversation_id: str, question: str, answer: str) -> None:
+        if not conversation_id:
+            return
+        conv = self._conversations.setdefault(conversation_id, [])
+        conv.append({"user": question, "assistant": answer})
+        # Keep only the most recent N turns in memory
+        if len(conv) > self._max_turns:
+            self._conversations[conversation_id] = conv[-self._max_turns:]
 
     # ── stats ───────────────────────────────────────────
 
