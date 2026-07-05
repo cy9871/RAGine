@@ -5,7 +5,6 @@ Optional: CrossEncoder model (sentence-transformers) when torch is available.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 
@@ -16,13 +15,16 @@ logger = logging.getLogger("ragine.reranker")
 
 _cross_encoder = None
 
-RERANK_PROMPT = """Score how relevant this passage is to answering the question.
-Reply with ONLY a number from 0 to 100. 0 = irrelevant, 100 = perfectly answers.
+RERANK_BATCH_PROMPT = """Score how relevant each passage is to answering the question.
+For each passage, reply with its score on a new line in the format "ID=N#score=X".
+0 = irrelevant, 100 = perfectly answers. Do NOT explain your scores.
 
 Question: {question}
-Passage: {passage}
 
-Relevance score (0-100):"""
+Passages:
+{passages}
+
+Scores (one per line, format ID=N#score=X):"""
 
 
 def _load_cross_encoder():
@@ -42,31 +44,40 @@ def _load_cross_encoder():
 
 
 async def _score_with_llm(question: str, passages: list[str]) -> list[float]:
-    """LLM-based relevance scoring — default, always works."""
+    """LLM-based relevance scoring — batch scoring with a single API call.
+
+    Batches all passages into one prompt, parsing format "ID=N#score=X" per line.
+    Reduces latency from N× to ~1×.
+    """
     from .llm import get_client, get_model
 
     client = get_client()
-    tasks = []
-    for p in passages:
-        tasks.append(client.chat.completions.create(
-            model=get_model(),
-            messages=[{"role": "user", "content": RERANK_PROMPT.format(question=question, passage=p[:2000])}],
-            temperature=0.0,
-            max_tokens=10,
-        ))
+    # Build one batch prompt with all passages
+    passages_text = "\n".join(
+        f"ID={i}#passage={p[:2000]}" for i, p in enumerate(passages)
+    )
+    prompt = RERANK_BATCH_PROMPT.format(question=question, passages=passages_text)
 
-    responses = await asyncio.gather(*tasks, return_exceptions=True)
-    scores: list[float] = []
-    for resp in responses:
-        if isinstance(resp, Exception):
-            scores.append(0.5)
-            continue
-        raw = resp.choices[0].message.content or "0"
-        try:
-            nums = re.findall(r"\d+", raw)
-            scores.append(int(nums[0]) / 100.0 if nums else 0.5)
-        except (ValueError, IndexError):
-            scores.append(0.5)
+    try:
+        resp = await client.chat.completions.create(
+            model=get_model(),
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.0,
+            max_tokens=9 + len(passages) * 8,  # ~8 tokens per score line
+        )
+        raw = resp.choices[0].message.content or ""
+    except Exception:
+        return [0.5] * len(passages)
+
+    # Parse "ID=N#score=X" per line
+    scores = [0.5] * len(passages)
+    for line in raw.split("\n"):
+        m = re.search(r"ID=(\d+).*?score=(\d+)", line, re.IGNORECASE)
+        if m:
+            idx = int(m.group(1))
+            val = int(m.group(2))
+            if 0 <= idx < len(scores):
+                scores[idx] = min(max(val, 0), 100) / 100.0
     return scores
 
 
