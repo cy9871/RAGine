@@ -64,20 +64,15 @@ class ESKeywordBackend:
             if self._client.ping():
                 self._available = True
                 logger.info("Elasticsearch connected: %s", self._host)
-                self._ensure_index()
             else:
+                self._client = None
                 raise ConnectionError(f"Elasticsearch ping failed at {self._host}")
-        except Exception as e:
+            if self._client:
+                self._ensure_index()
+        except ConnectionError:
             if config.ES_ENABLED:
-                raise ConnectionError(
-                    f"Elasticsearch is required but unreachable at {self._host}. "
-                    f"Start ES with: docker run -d --name ragine-es -p 9200:9200 "
-                    f"-e discovery.type=single-node -e xpack.security.enabled=false "
-                    f"elasticsearch:8.17.0\n"
-                    f"Or set RAGINE_ES_ENABLED=false for pure-vector mode.\n"
-                    f"Error: {e}"
-                ) from e
-            logger.warning("Elasticsearch unavailable (%s), keyword path disabled", e)
+                raise
+            logger.warning("Elasticsearch unavailable, keyword path disabled")
             self._client = None
             self._available = False
 
@@ -86,7 +81,9 @@ class ESKeywordBackend:
 
         Uses ngram analyzer for keywords field to improve CJK partial matching
         (e.g. "检索增强" matches queries containing "检索" or "增强").
-        Content and questions use standard analyzer.
+        Uses IK analyzer for Chinese text segmentation.
+        - ik_max_word: fine-grained tokenization (for content/questions, better recall)
+        - ik_smart: coarse-grained tokenization (for keywords, better precision)
         """
         if self._client.indices.exists(index=self._index):
             return
@@ -94,34 +91,26 @@ class ESKeywordBackend:
             "settings": {
                 "number_of_shards": 1,
                 "number_of_replicas": 0,
-                "analysis": {
-                    "analyzer": {
-                        "ragine_analyzer": {"type": "standard"},
-                        "ragine_ngram_analyzer": {
-                            "tokenizer": "standard",
-                            "filter": ["lowercase", "ragine_ngram"],
-                        },
-                    },
-                    "filter": {
-                        "ragine_ngram": {
-                            "type": "ngram",
-                            "min_gram": 1,
-                            "max_gram": 3,
-                        },
-                    },
-                },
             },
             "mappings": {
                 "properties": {
                     "chunk_id": {"type": "keyword"},
-                    "content": {"type": "text", "analyzer": "ragine_analyzer"},
-                    "questions": {"type": "text", "analyzer": "ragine_analyzer"},
-                    "keywords": {"type": "text", "analyzer": "ragine_ngram_analyzer"},
+                    "content": {
+                        "type": "text",
+                        "analyzer": "ik_max_word",
+                        "search_analyzer": "ik_smart",
+                    },
+                    "questions": {
+                        "type": "text",
+                        "analyzer": "ik_max_word",
+                        "search_analyzer": "ik_smart",
+                    },
+                    "keywords": {"type": "text", "analyzer": "ik_smart"},
                 }
             },
         }
         self._client.indices.create(index=self._index, body=body)
-        logger.info("ES index '%s' created", self._index)
+        logger.info("ES index '%s' created (IK analyzer)", self._index)
 
     @property
     def available(self) -> bool:
