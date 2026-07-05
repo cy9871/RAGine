@@ -70,6 +70,7 @@ class ESKeywordBackend:
             if self._client.ping():
                 self._available = True
                 logger.info("Elasticsearch connected: %s", self._host)
+                self._ensure_index()
             else:
                 raise ConnectionError(f"Elasticsearch ping failed at {self._host}")
         except Exception as e:
@@ -86,28 +87,34 @@ class ESKeywordBackend:
             self._client = None
             self._available = False
 
-    @property
-    def available(self) -> bool:
-        return self._available and self._client is not None
+    def _ensure_index(self) -> None:
+        """Create ES index with mappings if not exists (idempotent).
 
-    def index_chunks(self, chunks: list[Chunk]) -> None:
-        if not self.available:
-            return
-        wc, wq, wk = config.THREE_WAY_CONTENT_W, config.THREE_WAY_QUESTION_W, config.THREE_WAY_KEYWORD_W
-        # Delete and recreate index for full refresh
+        Uses ngram analyzer for keywords field to improve CJK partial matching
+        (e.g. "检索增强" matches queries containing "检索" or "增强").
+        Content and questions use standard analyzer.
+        """
         if self._client.indices.exists(index=self._index):
-            self._client.indices.delete(index=self._index)
-
+            return
         body = {
             "settings": {
                 "number_of_shards": 1,
                 "number_of_replicas": 0,
                 "analysis": {
                     "analyzer": {
-                        "ragine_analyzer": {
-                            "type": "standard",
-                        }
-                    }
+                        "ragine_analyzer": {"type": "standard"},
+                        "ragine_ngram_analyzer": {
+                            "tokenizer": "standard",
+                            "filter": ["lowercase", "ragine_ngram"],
+                        },
+                    },
+                    "filter": {
+                        "ragine_ngram": {
+                            "type": "ngram",
+                            "min_gram": 1,
+                            "max_gram": 3,
+                        },
+                    },
                 },
             },
             "mappings": {
@@ -115,13 +122,25 @@ class ESKeywordBackend:
                     "chunk_id": {"type": "keyword"},
                     "content": {"type": "text", "analyzer": "ragine_analyzer"},
                     "questions": {"type": "text", "analyzer": "ragine_analyzer"},
-                    "keywords": {"type": "text", "analyzer": "ragine_analyzer"},
+                    "keywords": {"type": "text", "analyzer": "ragine_ngram_analyzer"},
                 }
             },
         }
         self._client.indices.create(index=self._index, body=body)
+        logger.info("ES index '%s' created", self._index)
 
-        # Bulk index
+    @property
+    def available(self) -> bool:
+        return self._available and self._client is not None
+
+    def index_chunks(self, chunks: list[Chunk]) -> None:
+        """Incrementally upsert chunks into ES (no index recreation).
+
+        Uses chunk.id as document _id so re-ingesting the same chunk
+        updates in-place rather than duplicating.
+        """
+        if not self.available:
+            return
         from elasticsearch.helpers import bulk
         actions = [
             {
@@ -375,8 +394,14 @@ class Retriever:
         questions = [" ".join(c.questions) for c in chunks]
         keywords = [" ".join(c.keywords) for c in chunks]
 
-        # 1) Keyword: ES (primary) + BM25 (always, as fallback)
-        self._bm25.index(chunks)
+        # 0) Store chunks first (needed for full BM25 rebuild below)
+        for c in chunks:
+            self._chunks[c.id] = c
+            if c.id not in self._chunk_ids:
+                self._chunk_ids.append(c.id)
+
+        # 1) Keyword: BM25 rebuild with ALL chunks, ES incremental upsert
+        self._bm25.index([self._chunks[cid] for cid in self._chunk_ids])
         if self._es_available:
             self._es.index_chunks(chunks)
 
@@ -389,12 +414,6 @@ class Retriever:
         self._col_content.add(ids=ids, documents=contents, embeddings=emb_cont, metadatas=metadatas)
         self._col_questions.add(ids=ids, documents=questions, embeddings=emb_ques, metadatas=metadatas)
         self._col_keywords.add(ids=ids, documents=keywords, embeddings=emb_keys, metadatas=metadatas)
-
-        # 3) Store chunks
-        for c in chunks:
-            self._chunks[c.id] = c
-            if c.id not in self._chunk_ids:
-                self._chunk_ids.append(c.id)
 
     # ── delete ──────────────────────────────────────────
 
