@@ -374,11 +374,8 @@ class Engine:
         # 1) search
         results = self._retriever.search(search_query, top_k=max(top_k * 4, 20), doc_name=doc_name)
 
-        # 2) rerank
-        if len(results) > top_k:
-            results = await rerank(question, results, top_n=top_k)
-        else:
-            results = results[:top_k]
+        # 2) rerank (consistent with query())
+        results = await rerank(question, results, top_n=top_k)
 
         # 3) stream generate with conversation history
         history = self._get_history(conversation_id)
