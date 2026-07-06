@@ -4,7 +4,20 @@
 
 **让每个文档块都知道自己能回答什么。一个带深度文档理解的 RAG 引擎。**
 
-RAGine 不是把文档切碎了存向量就完事。它先让 LLM 为每个块生成「这个块能回答什么问题」和「关键词标签」，检索时在正文、生成的问题、标签三个信号上同时匹配。向量检索管语义，关键词检索管术语精准，两路得分加权融合后再用 LLM 精排。最终答案中关于数据、时间、因果、定义的语句必须标注来源块。
+RAGine 不是把文档切碎了存向量就完事。它先让 LLM 为每个块生成「这个块能回答什么问题」和「关键词标签」，检索时在正文、生成的问题、标签三个信号上同时匹配。向量检索管语义，关键词检索管术语精准，两路得分加权融合后再用 CrossEncoder 精排。最终答案中关于数据、时间、因果、定义的语句必须标注来源块。
+
+## 功能
+
+- **三路混合搜索** — 向量（语义）+ 关键词（BM25）融合，覆盖正文、生成问题、关键词标签
+- **CrossEncoder 精排** — 按实际相关性重排，不只看相似度
+- **引用级来源标注** — 答案内联 `[1]`、`[2]` 标注来源块
+- **多轮对话** — 注入最近历史，支持追问
+- **查询改写** — 模糊查询自动展开为具体检索词
+- **SSE 流式输出** — 逐 token 生成答案
+- **Web 界面** — 内置问答页（`/`）和管理后台（`/admin`）
+- **评估系统** — 全链路 trace、golden-set 评估、逐查询指标
+- **文档 CRUD API** — 上传、列表、删除，支持分页
+- **Docker 一键部署** — RAGine + Elasticsearch 一条命令启动
 
 ## 为什么选 RAGine？
 
@@ -13,26 +26,42 @@ RAGine 不是把文档切碎了存向量就完事。它先让 LLM 为每个块�
 | 切块 → 向量 → 搜索 | 切块 → **标注** → 向量 → 搜索 |
 | 1 个信号（正文） | **3 个信号**（正文 + 问题 + 标签） |
 | 纯向量检索 | **混合检索**（向量 + 关键词融合） |
-| 无相关性校验 | **精排** 修正融合结果 |
+| 无相关性校验 | **CrossEncoder** 精排 |
 | 无来源标注 | **引用级** 来源追溯 |
 
 ## 快速开始
+
+### 方式一：Docker（推荐）
+
+```bash
+docker compose up -d
+```
+
+启动 RAGine（端口 8090）+ Elasticsearch（端口 9200）。打开 `http://localhost:8090` 进入问答界面，或 `http://localhost:8090/admin` 进入管理后台。
+
+### 方式二：本地安装
 
 ```bash
 pip install -e .
 ```
 
-配置 LLM 端点：
+配置 LLM 端点（任意 OpenAI 兼容 API）：
 
 ```bash
-export LLM_BASE_URL="http://localhost:56685/v1"
-export LLM_MODEL="openclaw"
+export LLM_BASE_URL="http://your-llm-endpoint/v1"
+export LLM_MODEL="your-model-name"
 ```
 
-摄入文档并提问：
+启动服务器：
 
 ```bash
-# 摄入
+uvicorn ragine.server:app --host 0.0.0.0 --port 8090
+```
+
+或使用 CLI：
+
+```bash
+# 摄入文档
 ragine ingest ./docs/论文.txt
 
 # 提问
@@ -145,8 +174,10 @@ LLM 生成答案时内联标注 `[1]`、`[2]` 等。关于数据、时间、因�
 ## 依赖
 
 - Python >= 3.10
-- ChromaDB（向量存储）
 - OpenAI 兼容的 LLM 端点
+- ChromaDB（向量存储）
+- Elasticsearch 8.x（可选，关键词检索）
+- `sentence-transformers`（CrossEncoder 精排）
 
 ## 许可证
 

@@ -6,6 +6,19 @@
 
 RAGine is a retrieval-augmented generation engine that treats every chunk as a first-class knowledge unit. Instead of slicing documents and hoping vector similarity is enough, RAGine annotates each chunk with LLM-generated questions and keywords, then searches across three signals — body text, generated questions, and keyword tags — simultaneously.
 
+## Features
+
+- **Three-way hybrid search** — vector (semantic) + keyword (BM25) fusion across body text, generated questions, and keyword tags
+- **CrossEncoder reranker** — refines top results by actual relevance, not just similarity
+- **Citation-level attribution** — every answer cites its source chunks with inline `[1]`, `[2]` tags
+- **Multi-turn conversation** — injects recent history for follow-up questions
+- **Query rewriting** — expands vague queries into specific search terms
+- **SSE streaming** — token-by-token answer generation
+- **Web UI** — built-in Q&A interface (`/`) and admin dashboard (`/admin`)
+- **Evaluation system** — full-pipeline tracing, golden-set evaluation, per-query metrics
+- **Document CRUD API** — upload, list, delete with pagination
+- **Docker-ready** — one command to spin up RAGine + Elasticsearch
+
 ## Why RAGine?
 
 | Standard RAG | RAGine |
@@ -13,29 +26,45 @@ RAGine is a retrieval-augmented generation engine that treats every chunk as a f
 | Chunk → embed → search | Chunk → **annotate** → embed → search |
 | 1 signal (body text) | **3 signals** (body + questions + tags) |
 | Vector only | **Hybrid** (vector + keyword fusion) |
-| No relevance check | **Reranker** refines top results |
+| No relevance check | **CrossEncoder** reranker |
 | Answers without sources | **Citation-level** source attribution |
 
 ## Quick Start
+
+### Option A: Docker (recommended)
+
+```bash
+docker compose up -d
+```
+
+This starts RAGine (port 8090) + Elasticsearch (port 9200). Open `http://localhost:8090` for the Q&A UI, or `http://localhost:8090/admin` for the admin dashboard.
+
+### Option B: Local install
 
 ```bash
 pip install -e .
 ```
 
-Set your LLM endpoint:
+Set your LLM endpoint (any OpenAI-compatible API):
 
 ```bash
-export LLM_BASE_URL="http://localhost:56685/v1"
-export LLM_MODEL="openclaw"
+export LLM_BASE_URL="http://your-llm-endpoint/v1"
+export LLM_MODEL="your-model-name"
 ```
 
-Ingest a document and ask a question:
+Start the server:
 
 ```bash
-# ingest
+uvicorn ragine.server:app --host 0.0.0.0 --port 8090
+```
+
+Or use the CLI:
+
+```bash
+# ingest a document
 ragine ingest ./docs/research-paper.txt
 
-# ask
+# ask a question
 ragine ask "What is the main contribution of this paper?"
 ```
 
@@ -151,8 +180,10 @@ All via environment variables:
 ## Requirements
 
 - Python >= 3.10
-- ChromaDB (vector store)
 - OpenAI-compatible LLM endpoint
+- ChromaDB (vector store)
+- Elasticsearch 8.x (optional, for keyword search)
+- `sentence-transformers` (for CrossEncoder reranker)
 
 ## License
 
