@@ -196,9 +196,8 @@ class ESKeywordBackend:
                 index=self._index,
                 body={"query": {"terms": {"chunk_id": chunk_ids}}},
                 refresh=True,
-                wait_for_completion=False,
+                wait_for_completion=True,
             )
-            time.sleep(0.5)  # wait for async refresh
             return resp.get("deleted", 0)
         except Exception as e:
             logger.warning("ES delete failed: %s", e)
