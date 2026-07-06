@@ -66,6 +66,7 @@ class Engine:
         # conversation history: {conversation_id: [(Q,A), ...]}
         self._conversations: dict[str, list[dict[str, str]]] = {}
         self._max_turns = config.CONVERSATION_TURNS
+        self._max_conversations = config.MAX_CONVERSATIONS
 
     # ── metrics API ─────────────────────────────────────
 
@@ -450,9 +451,13 @@ class Engine:
             return
         conv = self._conversations.setdefault(conversation_id, [])
         conv.append({"user": question, "assistant": answer})
-        # Keep only the most recent N turns in memory
+        # Keep only the most recent N turns per conversation
         if len(conv) > self._max_turns:
             self._conversations[conversation_id] = conv[-self._max_turns:]
+        # Evict oldest conversation if total count exceeds cap
+        if len(self._conversations) > self._max_conversations:
+            oldest_id = next(iter(self._conversations))
+            del self._conversations[oldest_id]
 
     # ── stats ───────────────────────────────────────────
 
