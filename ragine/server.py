@@ -21,7 +21,7 @@ from typing import Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse
-from fastapi.routing import APIRoute
+
 from loguru import logger as loguru_logger
 from pydantic import BaseModel, Field
 

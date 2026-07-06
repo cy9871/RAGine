@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ragine"
-version = "0.1.0"
+version = "0.2.0"
 description = "RAG engine with deep document understanding"
 readme = "README.md"
 requires-python = ">=3.10"
