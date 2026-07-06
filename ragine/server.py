@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse
 from fastapi.routing import APIRoute
 from loguru import logger as loguru_logger
 from pydantic import BaseModel, Field
@@ -259,7 +259,7 @@ async def ingest_text(req: TextIngestRequest):
 
 @app.post("/api/ingest/file")
 async def ingest_file(file: UploadFile = File(...)):
-    """Upload a file to ingest (.txt, .md, .json, .pdf, .docx)."""
+    """Upload a file to ingest (.txt, .md, .json, .py, .pdf, .docx)."""
     if not file.filename:
         raise HTTPException(400, "No filename provided")
 
@@ -268,13 +268,37 @@ async def ingest_file(file: UploadFile = File(...)):
     if ext not in allowed:
         raise HTTPException(400, f"Unsupported file type: {ext}")
 
-    content = (await file.read()).decode("utf-8", errors="replace")
-    if not content.strip():
+    raw = await file.read()
+    if not raw:
         raise HTTPException(400, "File is empty")
 
+    binary_exts = (".pdf", ".docx")
     engine = _engine()
     try:
-        chunks = await engine.ingest_text(content, doc_name=file.filename)
+        if ext in binary_exts:
+            # PDF/DOCX: write to temp file, let engine parse properly
+            import tempfile
+            suffix = ext
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp.write(raw)
+                tmp_path = tmp.name
+            try:
+                chunks = await engine.ingest_file(tmp_path)
+            finally:
+                import os as _os
+                _os.unlink(tmp_path)
+            size_chars = sum(len(c.content) for c in chunks)
+        else:
+            # Text-based: decode and ingest directly
+            content = raw.decode("utf-8", errors="strict")
+            if not content.strip():
+                raise HTTPException(400, "File is empty")
+            chunks = await engine.ingest_text(content, doc_name=file.filename)
+            size_chars = len(content)
+    except HTTPException:
+        raise
+    except UnicodeDecodeError:
+        raise HTTPException(400, f"File '{file.filename}' is not valid UTF-8. If it's a binary document, use a supported extension (.pdf, .docx).")
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -285,7 +309,7 @@ async def ingest_file(file: UploadFile = File(...)):
     return {
         "filename": file.filename,
         "chunks": len(chunks),
-        "size_chars": len(content),
+        "size_chars": size_chars,
         "total_docs": engine.doc_count,
         "total_chunks": engine.chunk_count,
     }
@@ -403,7 +427,7 @@ async def stats():
 async def run_eval():
     """Run golden-based evaluation (synchronous subprocess)."""
     import subprocess
-    script = Path(__file__).resolve().parent.parent / "scripts" / "run_eval.py"
+    script = Path(__file__).resolve().parent.parent / "scripts" / "run_full_eval.py"
     if not script.exists():
         raise HTTPException(404, f"eval script not found: {script}")
     try:
@@ -412,17 +436,22 @@ async def run_eval():
             capture_output=True, text=True, timeout=300,
             cwd=script.parent.parent,
         )
-        report_path = script.parent.parent / "ragine_data" / "eval_report.json"
-        if report_path.exists():
-            report = json.loads(report_path.read_text())
-        else:
-            report = {"error": "eval script completed but no report generated"}
+        reports_dir = script.parent.parent / "ragine_data" / "eval_reports"
+        idx_path = reports_dir / "index.json"
+        latest_report = {}
+        if idx_path.exists():
+            idx = json.loads(idx_path.read_text())
+            if idx:
+                latest_id = idx[-1]["id"]
+                rp = reports_dir / f"report_{latest_id}.json"
+                if rp.exists():
+                    latest_report = json.loads(rp.read_text())
         return {
             "status": "ok" if result.returncode == 0 else "error",
             "returncode": result.returncode,
             "stdout": result.stdout[-2000:],
             "stderr": result.stderr[-1000:],
-            "report": report,
+            "report": latest_report,
         }
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "Eval script timed out (300s)")
@@ -430,13 +459,42 @@ async def run_eval():
         raise HTTPException(500, str(e))
 
 
+@app.get("/api/eval/reports")
+async def list_eval_reports():
+    """List all historical eval reports (from index)."""
+    from pathlib import Path
+    idx = Path(__file__).resolve().parent.parent / "ragine_data" / "eval_reports" / "index.json"
+    if not idx.exists():
+        return {"reports": [], "total": 0}
+    try:
+        reports = json.loads(idx.read_text())
+        return {"reports": reports[::-1], "total": len(reports)}
+    except Exception as e:
+        return {"reports": [], "total": 0, "error": str(e)}
+
+
 @app.get("/api/eval/report")
-async def get_eval_report():
-    """Get the latest eval report (no re-run)."""
-    report_path = Path(__file__).resolve().parent.parent / "ragine_data" / "eval_report.json"
-    if not report_path.exists():
-        return {"status": "no_report", "message": "No eval report yet. Run evaluation first."}
-    return json.loads(report_path.read_text())
+@app.get("/api/eval/report/{report_id}")
+async def get_eval_report(report_id: str = None):
+    """Get a specific eval report by id, or latest if no id given."""
+    from pathlib import Path
+    reports_dir = Path(__file__).resolve().parent.parent / "ragine_data" / "eval_reports"
+    if report_id:
+        rp = reports_dir / f"report_{report_id}.json"
+    else:
+        # Latest
+        idx = reports_dir / "index.json"
+        if idx.exists():
+            idx_data = json.loads(idx.read_text())
+            if idx_data:
+                rp = reports_dir / f"report_{idx_data[-1]['id']}.json"
+            else:
+                rp = None
+        else:
+            rp = None
+    if not rp or not rp.exists():
+        return {"status": "no_report", "message": "No eval report found."}
+    return json.loads(rp.read_text())
 
 
 
@@ -499,6 +557,17 @@ def _serve_html(filename: str) -> HTMLResponse:
     return HTMLResponse(f"<h1>{filename} not found</h1>")
 
 
+def _serve_static(filename: str, media_type: str):
+    """Serve a non-HTML static file from frontend/ (try dist/ first, then dev)."""
+    dist_path = FRONTEND_DIR / "dist" / filename
+    if dist_path.exists():
+        return Response(dist_path.read_bytes(), media_type=media_type)
+    dev_path = FRONTEND_DIR / filename
+    if dev_path.exists():
+        return Response(dev_path.read_bytes(), media_type=media_type)
+    return Response(f"{filename} not found", status_code=404)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index():
     """使用端 — 纯问答界面."""
@@ -509,6 +578,21 @@ async def index():
 async def admin():
     """管理端 — 文档上传、管理与评估."""
     return _serve_html("admin.html")
+
+
+@app.get("/admin.css")
+async def admin_css():
+    return _serve_static("admin.css", "text/css")
+
+
+@app.get("/admin.js")
+async def admin_js():
+    return _serve_static("admin.js", "application/javascript")
+
+
+@app.get("/vue.global.js")
+async def vue_js():
+    return _serve_static("vue.global.js", "application/javascript")
 
 
 @app.post("/api/query/stream")

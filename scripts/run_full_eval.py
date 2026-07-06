@@ -11,7 +11,7 @@ Usage:
 """
 from __future__ import annotations
 
-import sys, json, math, asyncio
+import sys, json, math, asyncio, os
 from pathlib import Path
 from collections import defaultdict
 
@@ -20,8 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ragine import Engine
 from ragine.reranker import rerank
 
-GOLDEN_PATH = Path(__file__).resolve().parent.parent / "ragine_data" / "golden.json"
-REPORT_PATH = Path(__file__).resolve().parent.parent / "ragine_data" / "full_eval_report.json"
+ROOT = Path(__file__).resolve().parent.parent
+GOLDEN_PATH = ROOT / "ragine_data" / "golden.json"
+REPORTS_DIR = ROOT / "ragine_data" / "eval_reports"
+INDEX_PATH = REPORTS_DIR / "index.json"
 
 
 # ── metric helpers ───────────────────────────────────────────────────────
@@ -68,7 +70,91 @@ def compute_metrics(retrieved: list[str], relevant: set[str]) -> dict:
     }
 
 
-def count_rank_improvements(l1_ids: list[str], l2_ids: list[str]) -> dict:
+# ── detail builder (for per-query trace in report) ───────────────────────
+
+def _build_detail(trace, search_results, l2_ids, chunks):
+    """Extract key intermediate results from traced search + rerank."""
+    detail = {}
+    if trace is None:
+        return detail
+
+    # ── Helper: safely get attr from dataclass or dict ──
+    def _sg(obj, key, default=None):
+        if hasattr(obj, key):
+            return getattr(obj, key)
+        if isinstance(obj, dict):
+            return obj.get(key, default)
+        return default
+
+    # 1) semantic — three vector columns
+    sem = _sg(trace, "semantic")
+    if sem:
+        detail["semantic"] = {}
+        for key in ("content_hits", "question_hits", "keyword_hits"):
+            hits_raw = _sg(sem, key, [])
+            detail["semantic"][key] = []
+            for h in hits_raw:
+                detail["semantic"][key].append({
+                    "chunk_id": _sg(h, "chunk_id", ""),
+                    "similarity": _sg(h, "similarity", 0.0),
+                    "content_preview": _sg(h, "content_preview", "")[:120],
+                    "doc_name": _sg(h, "doc_name", ""),
+                })
+
+    # 2) keyword — ES hits
+    kw = _sg(trace, "keyword")
+    if kw:
+        kw_hits = _sg(kw, "hits", [])
+        detail["keyword"] = {
+            "backend": _sg(kw, "backend", "?"),
+            "hits": []
+        }
+        for h in kw_hits:
+            detail["keyword"]["hits"].append({
+                "chunk_id": _sg(h, "chunk_id", ""),
+                "es_score": _sg(h, "es_score", 0.0),
+                "content_preview": _sg(h, "content_preview", "")[:120],
+                "doc_name": _sg(h, "doc_name", ""),
+            })
+
+    # 3) fusion — top 10
+    fusion = _sg(trace, "fusion", [])
+    detail["fusion"] = []
+    for h in fusion[:10]:
+        detail["fusion"].append({
+            "rank": getattr(h, "rank", len(detail["fusion"]) + 1),
+            "chunk_id": getattr(h, "chunk_id", ""),
+            "vector_score": getattr(h, "vector_score", 0.0),
+            "keyword_score": getattr(h, "keyword_score", 0.0),
+            "fused_score": getattr(h, "fused_score", 0.0),
+            "doc_name": getattr(h, "doc_name", ""),
+            "content_preview": getattr(h, "content_preview", "")[:120],
+        })
+
+    # 4) rerank — top 5 with rank changes
+    search_results_list = [r for r in search_results]
+    detail["rerank"] = []
+    l1_ids = [r.chunk.id for r in search_results]
+    for i, cid in enumerate(l2_ids[:5]):
+        chunk = chunks.get(cid)
+        score_before = 1.0
+        for r in search_results:
+            if r.chunk.id == cid:
+                score_before = r.score
+                break
+        detail["rerank"].append({
+            "rank": i + 1,
+            "chunk_id": cid,
+            "score_before": score_before,
+            "score_after": 1.0 / (i + 1),
+            "doc_name": chunk.doc_name if chunk else "",
+            "content_preview": chunk.content[:120] if chunk and chunk.content else "",
+        })
+
+    return detail
+
+
+def count_rank_improvements(l1_ids, l2_ids):
     """Compare retrieval vs rerank ordering for relevant docs."""
     improvements = 0
     regressions = 0
@@ -123,12 +209,18 @@ async def main():
     print(f"Indexed chunks: {total_indexed}")
     print(f"Golden queries: {len(golden)}\n")
 
-    # Per-query result collectors
     results_l1 = []    # retrieval
     results_l2 = []    # rerank
     results_l3 = []    # generation
+    details_all = []   # full trace per query
     per_doc_l1: dict[str, list] = defaultdict(list)
     per_doc_l2: dict[str, list] = defaultdict(list)
+
+    # Optionally limit to fewer queries for fast iteration
+    eval_limit = int(os.environ.get("EVAL_LIMIT", "0"))
+    if eval_limit > 0:
+        golden = golden[:eval_limit]
+        print(f"(limited to {eval_limit} queries)")
 
     for entry in golden:
         qid = entry["id"]
@@ -144,8 +236,9 @@ async def main():
             continue
 
         # ── Level 1: Retrieval (hybrid fusion) ──
+        trace = None
         try:
-            search_results = engine._retriever.search(query, top_k=10)
+            search_results, trace = engine._retriever.search_traced(query, top_k=10)
             l1_ids = [r.chunk.id for r in search_results]
         except Exception as e:
             print(f"  [{qid}] L1 SEARCH ERROR: {e}")
@@ -170,6 +263,11 @@ async def main():
         results_l2.append({**row_l2, "qid": qid, "query": query, "source_doc": source_doc})
         per_doc_l2[source_doc].append(row_l2)
 
+        # ── Build detail trace ──
+        detail = {}
+        if trace:
+            detail = _build_detail(trace, search_results, l2_ids, engine._retriever._chunks)
+
         # ── Level 3: Generation ──
         try:
             answer = await engine.query(query)
@@ -177,7 +275,18 @@ async def main():
             cited_chunks = {c.chunk_id for c in answer.sources}
             confidence = answer.confidence
 
-            # Citation metrics
+            # add generation info to detail
+            detail["generation"] = {
+                "answer": answer_text[:500],
+                "confidence": confidence,
+                "citations": [
+                    {"chunk_id": c.chunk_id, "doc_name": c.doc_name,
+                     "excerpt": c.content[:150] if hasattr(c, 'content') else (engine._retriever._chunks.get(c.chunk_id, None) and engine._retriever._chunks[c.chunk_id].content[:150] or "")}
+                    for c in answer.sources
+                ],
+                "total_cited": len(answer.sources),
+            }
+
             cited_in_relevant = cited_chunks & relevant_in_index
             citation_precision = len(cited_in_relevant) / len(cited_chunks) if cited_chunks else 0.0
             citation_recall    = len(cited_in_relevant) / len(relevant_in_index) if relevant_in_index else 0.0
@@ -199,6 +308,7 @@ async def main():
             "cited_chunk_ids": list(cited_chunks),
         }
         results_l3.append({**row_l3, "qid": qid, "query": query, "source_doc": source_doc})
+        details_all.append({"qid": qid, **detail})
 
         # ── Print per-query line ──
         def fmt(r, prefix=""):
@@ -277,10 +387,39 @@ async def main():
     else:
         print("    (none)")
 
-    # ── Save report ──
+    # ── Save report as timestamped file ──
+    from datetime import datetime
+    now = datetime.now()
+    ts = now.strftime("%Y%m%d_%H%M%S")
+
+    per_query = []
+    for r1, r2, r3, d in zip(results_l1, results_l2, results_l3, details_all):
+        per_query.append({
+            "qid": r1["qid"],
+            "query": r1["query"],
+            "source_doc": r1["source_doc"],
+            "level1_retrieval": {k: r1[k] for k in ("P@3","P@5","R@5","R@10","MRR","nDCG@5")
+                                 if k in r1},
+            "level2_rerank": {k: r2.get(k) for k in ("P@3","P@5","R@5","MRR","nDCG@5")
+                              if r2.get(k) is not None},
+            "level2_rank_changes": r2.get("rank_changes", {}),
+            "level3_generation": r3,
+            "details": d,
+        })
+
+    # Per-doc from all queries
+    per_doc_summary = defaultdict(list)
+    for q in per_query:
+        per_doc_summary[q["source_doc"]].append(q["level1_retrieval"])
+
     report = {
-        "indexed_chunks": total_indexed,
-        "num_queries": len(results_l1),
+        "meta": {
+            "timestamp": now.isoformat(),
+            "id": ts,
+            "indexed_chunks": total_indexed,
+            "num_queries": len(per_query),
+            "eval_limit": eval_limit or len(per_query),
+        },
         "summary": {
             "retrieval": avg_l1,
             "rerank": avg_l2,
@@ -292,33 +431,52 @@ async def main():
                 "improve_rate": total_improve / total_ranked if total_ranked > 0 else 0,
             },
         },
-        "per_query": [
-            {
-                "qid": r1["qid"],
-                "query": r1["query"],
-                "source_doc": r1["source_doc"],
-                "level1_retrieval": {k: r1[k] for k in ("P@3","P@5","R@5","R@10","MRR","nDCG@5")
-                                     if k in r1},
-                "level2_rerank": {k: r2.get(k) for k in ("P@3","P@5","R@5","MRR","nDCG@5")
-                                  if r2.get(k) is not None},
-                "level2_rank_changes": r2.get("rank_changes", {}),
-                "level3_generation": r3,
-            }
-            for r1, r2, r3 in zip(results_l1, results_l2, results_l3)
-        ],
+        "per_query": per_query,
         "per_document": {
             doc.replace(".md", ""): {
                 "L1_P@3": sum(r["P@3"] for r in rows) / len(rows),
-                "L2_P@3": sum(r["P@3"] for r in per_doc_l2.get(doc, [{}] * len(rows))[:len(rows)]) / len(rows) if per_doc_l2.get(doc) else 0,
                 "n_queries": len(rows),
             }
-            for doc, rows in sorted(per_doc_l1.items())
+            for doc, rows in sorted(per_doc_summary.items())
         },
     }
-    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+    REPORT_PATH = REPORTS_DIR / f"report_{ts}.json"
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     with open(REPORT_PATH, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
-    print(f"\n  Full report saved to {REPORT_PATH}")
+    print(f"\n  Report saved to {REPORT_PATH}")
+
+    # ── Update index ──
+    index_entry = {
+        "id": ts,
+        "timestamp": now.isoformat(),
+        "date": now.strftime("%Y-%m-%d %H:%M"),
+        "num_queries": len(per_query),
+        "indexed_chunks": total_indexed,
+        "summary_snapshot": {
+            "L1_P@3": round(avg_l1["P@3"], 3),
+            "L1_MRR": round(avg_l1["MRR"], 3),
+            "L2_P@3": round(avg_l2["P@3"], 3),
+            "L2_MRR": round(avg_l2["MRR"], 3),
+            "L3_cite_precision": round(avg_l3.get("citation_precision", 0), 3),
+            "L3_cite_recall": round(avg_l3.get("citation_recall", 0), 3),
+        },
+    }
+    if INDEX_PATH.exists():
+        index = json.loads(INDEX_PATH.read_text())
+    else:
+        index = []
+    index.append(index_entry)
+    INDEX_PATH.write_text(json.dumps(index, ensure_ascii=False, indent=2))
+    print(f"  Index updated: {INDEX_PATH} ({len(index)} reports)")
+
+    # Also write a symlink to the latest report_path for backward compat
+    latest_path = REPORTS_DIR.parent / "full_eval_report.json"
+    try:
+        latest_path.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":
