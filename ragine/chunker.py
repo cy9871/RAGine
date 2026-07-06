@@ -46,7 +46,7 @@ def split_text(text: str, chunk_size: int = None, overlap: int = None) -> list[s
     overlap = overlap or config.CHUNK_OVERLAP
 
     # split on sentence boundaries
-    sentences = re.split(r'(?<=[。！？.!?\n])\s*', text)
+    sentences = re.split(r'(?<=[。！？.!?;；…\n])\s*', text)
     chunks: list[str] = []
     current = ""
     for s in sentences:
